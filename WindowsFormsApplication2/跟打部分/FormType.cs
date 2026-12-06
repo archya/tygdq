@@ -20,6 +20,7 @@ using System.Drawing.Text;
 // so the build no longer needs Windows SDK AxImp.exe / TlbImp.exe.
 using WindowsFormsApplication2.检查更新;
 using WindowsFormsApplication2.编码提示;
+using WindowsFormsApplication2.本地账号;
 
 //发送桌面的快捷方式
 
@@ -48,6 +49,7 @@ namespace WindowsFormsApplication2
         {
             InitializeComponent();
             补全快捷键列表(); //帮助菜单原本只列 F3/F4/F5，这里补成完整说明表
+            挂载本地账号菜单(); //菜单→本地账号：登录/切换/登出；不弹启动框、不阻断跟打
             int spX, spY;
             int spW, spH;
             /*
@@ -5965,6 +5967,46 @@ namespace WindowsFormsApplication2
             加(切换, "撤销输入", "Ctrl+Z");
             加(切换, "切换群（按群序号）", "Ctrl+1~9");
             加(切换, "复位（恢复默认窗口显示）", "Ctrl+D");
+        }
+
+        /// <summary>
+        /// 「菜单 → 本地账号」：只在菜单层提供身份切换，不改动任何按键处理。
+        /// 账号只决定成绩归属；未登录时记 guest，启动不弹窗、不阻断跟打。
+        /// </summary>
+        private void 挂载本地账号菜单()
+        {
+            ToolStripMenuItem 账号菜单 = new ToolStripMenuItem("本地账号");
+            ToolStripMenuItem 当前 = new ToolStripMenuItem("当前：访客");
+            当前.Enabled = false;
+            账号菜单.DropDownItems.Add(当前);
+            账号菜单.DropDownItems.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem 登录项 = new ToolStripMenuItem("登录 / 切换账号...");
+            登录项.Click += delegate(object s, EventArgs e)
+            {
+                using (LocalLoginForm f = new LocalLoginForm())
+                {
+                    if (f.ShowDialog(this) != DialogResult.OK) return;
+                    if (f.Guest) LocalAccountSession.切到访客();
+                    else if (f.SelectedAccount != null) LocalAccountSession.登录(f.SelectedAccount);
+                }
+            };
+            ToolStripMenuItem 登出项 = new ToolStripMenuItem("退出登录（回到访客）");
+            登出项.Click += delegate(object s, EventArgs e)
+            {
+                LocalAccountSession.切到访客();
+            };
+            账号菜单.DropDownItems.Add(登录项);
+            账号菜单.DropDownItems.Add(登出项);
+
+            账号菜单.DropDownOpening += delegate(object s, EventArgs e)
+            {
+                当前.Text = "当前：" + LocalAccountSession.CurrentDisplayName;
+                登出项.Enabled = !LocalAccountSession.IsGuest;
+            };
+
+            this.TSMI1.DropDownItems.Add(new ToolStripSeparator());
+            this.TSMI1.DropDownItems.Add(账号菜单);
         }
 
         //发送到桌面的快捷方式

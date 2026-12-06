@@ -55,6 +55,9 @@ namespace WindowsFormsApplication2
                 throw ex;
             }
  
+            // 本地账号只恢复上次身份，不弹登录框；未登录过就是访客，启动体验不变。
+            WindowsFormsApplication2.本地账号.LocalAccountSession.Initialize();
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new Form1());
