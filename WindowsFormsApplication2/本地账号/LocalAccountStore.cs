@@ -129,5 +129,21 @@ namespace WindowsFormsApplication2.本地账号
             保存();
             return 新;
         }
+
+        /// <summary>
+        /// 删除本地账号：只移除 ini 里的账号条目，不触碰成绩数据。
+        /// P0b 之后 practice.account_id 是写入瞬间的 GUID 字符串快照，账号消失后
+        /// 历史行仍可查；同名新建会拿到新 GUID，不会「继承」旧成绩。
+        /// 调用方负责二次确认，这里再校验一次密码以防误用；同时清掉可能指向
+        /// 已删账号的「上次账号」启动指针，避免 ini 里留下幽灵账号。
+        /// </summary>
+        public void 删除(LocalAccount a, string 密码)
+        {
+            if (a == null) throw new ArgumentException("请先选择要删除的账号。");
+            if (!校验(a, 密码)) throw new ArgumentException("密码不正确，无法删除该账号。");
+            if (!列表.Remove(a)) throw new ArgumentException("该账号不在本机账号列表中。");
+            if (读上次账号() == a.Id) 写上次账号(访客Id);
+            保存();
+        }
     }
 }

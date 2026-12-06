@@ -16,6 +16,7 @@ namespace WindowsFormsApplication2.本地账号
         private readonly TextBox txtNewPassword = new TextBox();
         private readonly TextBox txtNewPassword2 = new TextBox();
         private readonly Button btnLogin = new Button();
+        private readonly Button btnDelete = new Button();
         private readonly Label lblHint = new Label();
 
         public LocalAccount SelectedAccount { get; private set; }
@@ -44,10 +45,10 @@ namespace WindowsFormsApplication2.本地账号
 
             btnLogin.Text = "登录";
             btnLogin.Location = new Point(16, 118);
-            btnLogin.Size = new Size(90, 28);
+            btnLogin.Size = new Size(68, 28);
             btnLogin.Click += 登录点击;
 
-            Button btnGuest = new Button { Text = "访客继续", Location = new Point(114, 118), Size = new Size(100, 28) };
+            Button btnGuest = new Button { Text = "访客继续", Location = new Point(90, 118), Size = new Size(84, 28) };
             btnGuest.Click += delegate(object s, EventArgs e)
             {
                 Guest = true;
@@ -55,7 +56,12 @@ namespace WindowsFormsApplication2.本地账号
                 this.Close();
             };
 
-            Button btnCancel = new Button { Text = "取消", Location = new Point(222, 118), Size = new Size(102, 28) };
+            btnDelete.Text = "删除";
+            btnDelete.Location = new Point(180, 118);
+            btnDelete.Size = new Size(68, 28);
+            btnDelete.Click += 删除点击;
+
+            Button btnCancel = new Button { Text = "取消", Location = new Point(254, 118), Size = new Size(70, 28) };
             btnCancel.Click += delegate(object s, EventArgs e)
             {
                 this.DialogResult = DialogResult.Cancel;
@@ -85,7 +91,7 @@ namespace WindowsFormsApplication2.本地账号
             lblHint.ForeColor = SystemColors.GrayText;
 
             this.Controls.AddRange(new Control[] {
-                l1, cboAccounts, l2, txtPassword, btnLogin, btnGuest, btnCancel,
+                l1, cboAccounts, l2, txtPassword, btnLogin, btnGuest, btnDelete, btnCancel,
                 l3, l4, txtNewName, l5, txtNewPassword, l6, txtNewPassword2, btnCreate, lblHint
             });
             this.AcceptButton = btnLogin;
@@ -114,6 +120,7 @@ namespace WindowsFormsApplication2.本地账号
                 }
             }
             btnLogin.Enabled = cboAccounts.Items.Count > 0;
+            btnDelete.Enabled = cboAccounts.Items.Count > 0;
         }
 
         private void 登录点击(object sender, EventArgs e)
@@ -156,6 +163,53 @@ namespace WindowsFormsApplication2.本地账号
             catch (ArgumentException ex)
             {
                 MessageBox.Show(this, ex.Message, "本地账号");
+            }
+        }
+
+        /// <summary>
+        /// 删除选中的本地账号：复用上方密码框做验证，再二次确认。
+        /// 删除后如果去掉的正是当前登录账号，会话立即退回访客，
+        /// 避免本次会话后续成绩仍挂在已不存在的 GUID 上。
+        /// 成绩数据不在这里碰，也永远不级联删除。
+        /// </summary>
+        private void 删除点击(object sender, EventArgs e)
+        {
+            LocalAccount a = cboAccounts.SelectedItem as LocalAccount;
+            if (a == null)
+            {
+                MessageBox.Show(this, "请先选择要删除的账号。", "本地账号");
+                return;
+            }
+            LocalAccountStore store = LocalAccountSession.Store;
+            if (store == null) return;
+            if (!store.校验(a, txtPassword.Text))
+            {
+                MessageBox.Show(this, "请输入该账号的正确密码，才能删除。", "删除本地账号");
+                txtPassword.Focus();
+                return;
+            }
+
+            DialogResult r = MessageBox.Show(this,
+                "确定删除本地账号「" + a.Name + "」吗？\n\n" +
+                "只删除本机的账号名与密码哈希；已产生的练习成绩不会被删除。\n" +
+                "若删除的是当前登录账号，将自动切换为访客。",
+                "删除本地账号", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+            if (r != DialogResult.OK) return;
+
+            try
+            {
+                store.删除(a, txtPassword.Text);
+                if (LocalAccountSession.CurrentAccountId == a.Id)
+                    LocalAccountSession.切到访客();
+                载入账号();
+                txtPassword.Clear();
+                MessageBox.Show(this, "已删除账号「" + a.Name + "」。", "本地账号");
+            }
+            catch (ArgumentException ex)
+            {
+                MessageBox.Show(this, ex.Message, "本地账号");
+                txtPassword.Focus();
             }
         }
     }
