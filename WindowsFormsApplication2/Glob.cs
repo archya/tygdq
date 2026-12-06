@@ -180,7 +180,7 @@ namespace WindowsFormsApplication2
         public static int AZpre = 88;
         //错次
         public static int FalseCount = 0;
-        public static ArrayList FWords = new ArrayList();
+        public static 错字索引集合 FWords = new 错字索引集合();
         public static int FWordsSkip = 0;//错字跳转标记
 
         //拖动条
@@ -246,6 +246,46 @@ namespace WindowsFormsApplication2
         public static double 词库理论码长 = 0;
         public static string 词组编码 = "";
         public static Color[] BmColors = new Color[] {Color.Blue,Color.Red,Color.Purple,Color.DeepPink};
+    }
+
+    /// <summary>
+    /// 错字位置集合。FWords 除了 Contains 查重，还要按整数索引遍历（结算错情字符串、
+    /// FWordsSkip 错字跳转），因此不能直接换成无序无索引的 HashSet：
+    /// 这里完整保留 ArrayList 的插入顺序 / 索引 / Remove 后前移语义，
+    /// 另用 HashSet 做 O(1) 查找，并消除每次 Add 的装箱分配。
+    /// </summary>
+    public sealed class 错字索引集合
+    {
+        private readonly List<int> _items = new List<int>();
+        private readonly HashSet<int> _index = new HashSet<int>();
+
+        public int Count { get { return _items.Count; } }
+        public int this[int i] { get { return _items[i]; } }
+
+        public bool Contains(int value) { return _index.Contains(value); }
+
+        public void Add(int value)
+        {
+            // 调用点均有 if (!Contains) 保护；此处再去重一次，保证 _items 中无重复值
+            if (_index.Add(value))
+            {
+                _items.Add(value);          // 追加到末尾，顺序 = 打错先后
+            }
+        }
+
+        public void Remove(int value)
+        {
+            if (_index.Remove(value))
+            {
+                _items.Remove(value);       // 删第一个匹配项、后续索引前移，与 ArrayList.Remove 一致
+            }
+        }
+
+        public void Clear()
+        {
+            _index.Clear();
+            _items.Clear();
+        }
     }
 
     /// <summary>

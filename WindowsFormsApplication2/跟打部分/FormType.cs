@@ -16,7 +16,8 @@ using System.Security.Cryptography;
 using System.Reflection;
 using System.Drawing.Text;
 //秒表
-using IWshRuntimeLibrary;
+// IWshRuntimeLibrary COM interop removed: use built-in late binding to WScript.Shell instead,
+// so the build no longer needs Windows SDK AxImp.exe / TlbImp.exe.
 using WindowsFormsApplication2.检查更新;
 using WindowsFormsApplication2.编码提示;
 
@@ -40,6 +41,7 @@ namespace WindowsFormsApplication2
         public TimeSpan TimeStopAll = new TimeSpan();//暂停时间的累加
         private WordInfoUtil _wordInfoUtil = new WordInfoUtil();
         private RichEditBoxLineRender _render = new RichEditBoxLineRender();
+        private readonly 着色批次 _着色 = new 着色批次(); //逐字符着色合并成同色区段，避免每键重复分配
         private FormBMTipsModel bmTips;//编码提示
         //private Stopwatch UseStopTime = new Stopwatch();
         public Form1()
@@ -90,8 +92,8 @@ namespace WindowsFormsApplication2
             //MessageBox.Show(oThread.ThreadState.ToString());
             RegisterHotKey(this.Handle, 2, (int)KeyModifiers.None, (Keys.F4)); //获取
             RegisterHotKey(this.Handle, 3, (int)KeyModifiers.None, (Keys.F3)); //重打
-            RegisterHotKey(this.Handle, 4, (int)KeyModifiers.None, (Keys.F5)); //重打
-            RegisterHotKey(this.Handle, 5, (int)KeyModifiers.None, (Keys.F6)); //发文测试
+            RegisterHotKey(this.Handle, 4, (int)KeyModifiers.None, (Keys.F6)); //发文测试（与 WndProc 的 id 4 分支对齐）
+            // F5 不再注册为全局热键：由输入栏 KeyDown 转发到 Form1_KeyDown 调用 F5()
 
             //RegisterHotKey(this.Handle, 6, (int)KeyModifiers.None, (Keys.F8)); //接收挑战
             F5();
@@ -334,8 +336,7 @@ namespace WindowsFormsApplication2
             this.dataGridView1.Rows[0].DefaultCellStyle.ForeColor = Theme.ThemeColorFC;
             this.dataGridView1.Rows[0].Height = 20;
             //跟打地图
-            Bitmap bmp_ = new Bitmap(this.picMap.ClientRectangle.Width, this.picMap.ClientRectangle.Height);
-            this.picMap.Image = bmp_;
+            重置绘图位图(ref _mapBmp, this.picMap);
             //tableLayoutPanel1.GetType().GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).SetValue(tableLayoutPanel1, true, null);
             this.chartSpeed.ChartAreas.Add(ChartArea1);
             this.ChartArea1.BackColor = Color.FromArgb(150, 150, 150);
@@ -1215,12 +1216,10 @@ namespace WindowsFormsApplication2
                     EndPause();
                 }
                 //跟打地图
-                Bitmap bmp_ = new Bitmap(this.picMap.ClientRectangle.Width, this.picMap.ClientRectangle.Height);
-                this.picMap.Image = bmp_;
+                重置绘图位图(ref _mapBmp, this.picMap);
                 this.lbl地图长度.Text = "";
                 //跟打长度
-                Bitmap bmp_1 = new Bitmap(this.picBar.ClientRectangle.Width, this.picBar.ClientRectangle.Height);
-                this.picBar.Image = bmp_1;
+                重置绘图位图(ref _barBmp, this.picBar);
                 this.lbl回改显示.Text = "回改";
                 this.lbl错字显示.Text = "错字";
                 //编码显示归零
@@ -1264,6 +1263,81 @@ namespace WindowsFormsApplication2
         }
         private int 上次输入标记 = 1;
         private int 跟打地图步进 = 0;
+        // 即时曲线采样时间戳：WM_TIMER/WM_PAINT 属低优先级消息，移除 Application.DoEvents 后
+        // 连打时会被输入消息推迟，改由按键按 1 秒间隔驱动采样。
+        private DateTime 上次曲线采样 = DateTime.MinValue;
+        // 多行 TextBox 的换行是 \r\n（占 2 个字符），RichTextBox（richTextBox1/2）是 \n（占 1 个）。
+        // 回车换行后 textBoxEx1.SelectionStart 会比 richTextBox2.Text 的索引多出光标之前的 \r 个数，
+        // 直接拿来判断"是否追加"会让着色区间整体偏移，甚至循环一次都不执行（对照区不再标错）。
+        private int 输入光标转比对索引(int selectionStart)
+        {
+            string s = textBoxEx1.Text;
+            if (s.IndexOf('\r') < 0) return selectionStart; // 没换行时保持原样，零开销
+            if (selectionStart > s.Length) selectionStart = s.Length;
+            int cr = 0;
+            for (int i = 0; i < selectionStart; i++)
+            {
+                if (s[i] == '\r') cr++;
+            }
+            return selectionStart - cr;
+        }
+
+        // 传全文长度即得到 LF 空间的"已输入长度"，可直接与 richTextBox1/2.TextLength、
+        // Glob.TextJc、结算用的 Glob.TextLen 比较（它们都在 LF 空间）。
+        private int 输入长度转比对长度()
+        {
+            return 输入光标转比对索引(textBoxEx1.TextLength);
+        }
+
+        // 逐字符设置 SelectionBackColor 时，每个字符都会让 RichEdit 重排重绘一次。
+        // 这里把连续同色字符合并成一次长选区设色；结束时把选区恢复成逐字符版本的最终落点
+        // （最后一个字符、长度 1），因为 KH_OnKeyDownEvent(158) 会读 richTextBox1.SelectionStart
+        // 做选重/标点统计。区间为空时不触碰选区，与原逻辑一致。
+        private sealed class 着色批次
+        {
+            private RichTextBox _box;
+            private int _segStart = -1;
+            private Color _segColor;
+            private int _last = -1;
+
+            public void 重置(RichTextBox box)
+            {
+                _box = box;
+                _segStart = -1;
+                _last = -1;
+            }
+
+            public void 追加(int i, Color c)
+            {
+                if (_segStart < 0)
+                {
+                    _segStart = i;
+                    _segColor = c;
+                }
+                else if (_segColor != c)
+                {
+                    刷(i - _segStart);
+                    _segStart = i;
+                    _segColor = c;
+                }
+                _last = i;
+            }
+
+            private void 刷(int len)
+            {
+                _box.SelectionStart = _segStart;
+                _box.SelectionLength = len;
+                _box.SelectionBackColor = _segColor;
+            }
+
+            public void 结束()
+            {
+                if (_segStart < 0) return;
+                刷(_last - _segStart + 1);
+                _box.SelectionStart = _last;
+                _box.SelectionLength = 1;
+            }
+        }
         private void richTextBox2_TextChanged(object sender, EventArgs e)
         {
             //try
@@ -1271,8 +1345,6 @@ namespace WindowsFormsApplication2
             int TextLen = Glob.TextLen;
             if (TextLen > 1) //第一个字不算。如果文章超过2个字符才启用
             {
-                Application.DoEvents();
-
                 //获取文章
                 string TextAlticle = richTextBox1.Text;
                 //MessageBox.Show(Glob.Text);
@@ -1402,18 +1474,17 @@ namespace WindowsFormsApplication2
                         上次输入标记 = iP;
                         //Glob.TextCz = 0;//每次都归零
                         //MessageBox.Show(iP.ToString());
-                        int Istart = textBoxEx1.SelectionStart; //在非回改情况下获取当前光标所在位置
+                        int Istart = 输入光标转比对索引(textBoxEx1.SelectionStart); //在非回改情况下获取当前光标所在位置
                         int Glast = TextLenNow;//当前字数
                         if (Istart == Glast) //当前后面没有 字符的情况。
                         {
                             int g = 0;
+                            _着色.重置(richTextBox1);
                             for (int i = HisSave[0]; i < HisSave[1]; i++)
                             {
                                 if (TextType[i] == TextAlticle[i])
                                 {
-                                    richTextBox1.SelectionStart = i;
-                                    richTextBox1.SelectionLength = 1;
-                                    richTextBox1.SelectionBackColor = Glob.Right;
+                                    _着色.追加(i, Glob.Right);
                                     if (Glob.FWords.Contains(i))//以标识来计算错误量
                                     {
                                         Glob.FWords.Remove(i);
@@ -1422,9 +1493,7 @@ namespace WindowsFormsApplication2
                                 }
                                 else
                                 {
-                                    richTextBox1.SelectionStart = i;
-                                    richTextBox1.SelectionLength = 1;
-                                    richTextBox1.SelectionBackColor = Glob.False;
+                                    _着色.追加(i, Glob.False);
                                     if (!Glob.FWords.Contains(i))//以标识来计算错误量
                                     {
                                         Glob.FWords.Add(i);
@@ -1434,6 +1503,7 @@ namespace WindowsFormsApplication2
 
                                 }
                             }
+                            _着色.结束();
 
                             if (iP >= 2)
                             {
@@ -1456,13 +1526,12 @@ namespace WindowsFormsApplication2
                         else
                         { //插入输入的情况
                             //MessageBox.Show("当前字数：" + Glast + "\n当前光标：" + Istart);
+                            _着色.重置(richTextBox1);
                             for (int i = Istart - iP; i < Glast; i++)
                             {
                                 if (TextType[i] == TextAlticle[i])
                                 {
-                                    richTextBox1.SelectionStart = i;
-                                    richTextBox1.SelectionLength = 1;
-                                    richTextBox1.SelectionBackColor = Glob.Right;
+                                    _着色.追加(i, Glob.Right);
                                     if (Glob.FWords.Contains(i))//以标识来计算错误量
                                     {
                                         Glob.FWords.Remove(i);
@@ -1470,15 +1539,14 @@ namespace WindowsFormsApplication2
                                 }
                                 else
                                 {
-                                    richTextBox1.SelectionStart = i;
-                                    richTextBox1.SelectionLength = 1;
-                                    richTextBox1.SelectionBackColor = Glob.False;
+                                    _着色.追加(i, Glob.False);
                                     if (!Glob.FWords.Contains(i))//以标识来计算错误量
                                     {
                                         Glob.FWords.Add(i);
                                     }
                                 }
                             }
+                            _着色.结束();
                         }
 
                         //测速点
@@ -1508,7 +1576,7 @@ namespace WindowsFormsApplication2
                         //这是一种回改的情况呵呵
                         //Glob.TextCz = 0;//每次都归零
                         Glob.Type_Map_Color = Color.DeepSkyBlue;//回改橙色
-                        int istart = textBoxEx1.SelectionStart; //获取当前光标所在的编号
+                        int istart = 输入光标转比对索引(textBoxEx1.SelectionStart); //获取当前光标所在的编号
                         int istep = Math.Abs(iP);//获取一次退格的 量
                         //MessageBox.Show(HisSave[1] + "\n" + HisSave[0]);
                         Glob.TextHgAll++;
@@ -1528,13 +1596,12 @@ namespace WindowsFormsApplication2
                         //else
                         //{
                         //MessageBox.Show(istart + "\n" + HisSave[1]);
+                        _着色.重置(richTextBox1);
                         for (int i = istart; i < HisSave[1]; i++) //从当前光标处再继续往后比较正错
                         {
                             if (TextType[i] == TextAlticle[i])
                             {
-                                richTextBox1.SelectionStart = i;
-                                richTextBox1.SelectionLength = 1;
-                                richTextBox1.SelectionBackColor = Glob.Right;
+                                _着色.追加(i, Glob.Right);
                                 if (Glob.FWords.Contains(i))//以标识来计算错误量
                                 {
                                     Glob.FWords.Remove(i);
@@ -1542,15 +1609,14 @@ namespace WindowsFormsApplication2
                             }
                             else
                             {
-                                richTextBox1.SelectionStart = i;
-                                richTextBox1.SelectionLength = 1;
-                                richTextBox1.SelectionBackColor = Glob.False;
+                                _着色.追加(i, Glob.False);
                                 if (!Glob.FWords.Contains(i))//以标识来计算错误量
                                 {
                                     Glob.FWords.Add(i);
                                 }
                             }
                         }
+                        _着色.结束();
 
                         //}
                     }
@@ -1561,6 +1627,11 @@ namespace WindowsFormsApplication2
                         _render.SetCurrIndex(TextLenNow);
                 }
                 LblHaveTypingChange();//
+                // 连打期间低优先级的 WM_TIMER 可能被推迟，用按键按 1 秒间隔补一次曲线采样
+                if (Sw > 0 && (DateTime.Now - 上次曲线采样).TotalMilliseconds >= 1000)
+                {
+                    曲线采样();
+                }
                 if (TextLenNow == TextLen)
                 {
                     for (int i = HisSave[0]; i < HisSave[1]; i++)
@@ -2054,15 +2125,54 @@ namespace WindowsFormsApplication2
             }
         }
 
+        // 跟打地图 / 进度条 / 编码提示每次按键都要重绘。旧实现每键 new Bitmap 并直接替换
+        // PictureBox.Image，旧位图不释放，Graphics/Pen/Font/Brush 也全是裸分配，GDI 句柄与
+        // 大对象持续堆积。这里各保留一张持久位图，每次只在其上重绘并 Invalidate。
+        // 位图随窗体生命周期常驻，进程退出时由系统回收。
+        private Bitmap _mapBmp;
+        private Bitmap _barBmp;
+        private Bitmap _bmTipsBmp;
+
+        private Bitmap 取绘图位图(ref Bitmap bmp, PictureBox pic)
+        {
+            int w = Math.Max(1, pic.ClientSize.Width);
+            int h = Math.Max(1, pic.ClientSize.Height);
+            if (bmp == null || bmp.Width != w || bmp.Height != h)
+            {
+                Bitmap old = bmp;
+                Bitmap nb = new Bitmap(w, h);
+                pic.Image = nb;                  // 先让控件指向新位图
+                if (old != null) old.Dispose();  // 再释放旧的，避免控件画到已释放对象
+                bmp = nb;
+            }
+            else if (pic.Image != bmp)
+            {
+                pic.Image = bmp;                 // 恢复被外部改过的 Image（不 Dispose 资源图）
+            }
+            return bmp;
+        }
+
+        private void 重置绘图位图(ref Bitmap bmp, PictureBox pic)
+        {
+            Bitmap b = 取绘图位图(ref bmp, pic);
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.Clear(Color.Transparent);
+            }
+            pic.Invalidate();
+        }
+
         //跟打地图
         private void Type_Map(Color C, float X, float W)
         {
-            Bitmap bmp = new Bitmap(this.picMap.Image);//new Bitmap(this.pictureBox1.ClientRectangle.Width, this.pictureBox1.ClientRectangle.Height);
-            Glob.Type_Map = Graphics.FromImage(bmp);
-            Glob.Type_Map.DrawLine(new Pen(C, W), X, 0, X, bmp.Height);
-            //Glob.Type_Map.DrawRectangle(new Pen(C, 1),X,0,W,bmp.Height);
-            //Glob.Type_Map.FillRectangle(new (C, 1), X, 0, W, bmp.Height);
-            this.picMap.Image = bmp;
+            // 地图是在上一帧上累加一条竖线，复用同一张位图与原逻辑等价
+            Bitmap bmp = 取绘图位图(ref _mapBmp, this.picMap);
+            using (Graphics g = Graphics.FromImage(bmp))
+            using (Pen p = new Pen(C, W))
+            {
+                g.DrawLine(p, X, 0, X, bmp.Height);
+            }
+            this.picMap.Invalidate();
         }
 
         private void splitContainer1_SplitterMoved(object sender, SplitterEventArgs e)
@@ -2077,46 +2187,47 @@ namespace WindowsFormsApplication2
         /// <param name="text">绘制文字</param>
         private void picBar_Draw(double pro, string text)
         {
-            Bitmap bmp = new Bitmap(this.picBar.Width, this.picBar.Height);
-            Graphics g = Graphics.FromImage(bmp);
+            Bitmap bmp = 取绘图位图(ref _barBmp, this.picBar);
             double width = this.picBar.Width * pro;
-            //MessageBox.Show("宽度：" + this.picBar.Width + "\n计算：" + width + "\n比例：" + pro);
-            Color C;//进度线条
+            Color C = Theme.ThemeColorBG;//进度线条
             float f = 1f;//进度宽度
-            C = Theme.ThemeColorBG;
 
-            //画进度
-            Rectangle rect = new Rectangle(0, 0, (int)width, this.picBar.Height);
-            g.FillRectangle(Brushes.GhostWhite, rect);
-            g.DrawLine(new Pen(C, f), rect.Width - f + 1, 0, rect.Width - f + 1, (float)rect.Height);
-            //画字
-            Font F = new Font("宋体", 9f);
-            SizeF s = g.MeasureString(text, F);
-            int fontWidth = (int)Math.Ceiling(s.Width);
-            //if (width >= fontWidth)
-            //{
-            //    g.DrawString(text, F, Brushes.Black, (float)(width - fontWidth + 2), 1.0f);
-            //}
-            //else
-            g.DrawString(text, F, Brushes.Brown, (float)(this.picBar.Width / 2 - fontWidth / 2), this.picBar.Height / 2 - s.Height / 2);
-
-            this.picBar.Image = bmp;
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.Transparent); // 整帧重绘，复用位图必须先清掉上一帧
+                //画进度
+                Rectangle rect = new Rectangle(0, 0, (int)width, this.picBar.Height);
+                g.FillRectangle(Brushes.GhostWhite, rect);
+                using (Pen p = new Pen(C, f))
+                {
+                    g.DrawLine(p, rect.Width - f + 1, 0, rect.Width - f + 1, (float)rect.Height);
+                }
+                //画字
+                using (Font F = new Font("宋体", 9f))
+                {
+                    SizeF s = g.MeasureString(text, F);
+                    int fontWidth = (int)Math.Ceiling(s.Width);
+                    g.DrawString(text, F, Brushes.Brown, (float)(this.picBar.Width / 2 - fontWidth / 2), this.picBar.Height / 2 - s.Height / 2);
+                }
+            }
+            this.picBar.Invalidate();
             SplitterBar(pro);
         }
 
         private void SplitterBar(double pro)
         {
             //测试 拆分条 的 绘图
-            Graphics g_ = this.splitContainer1.CreateGraphics();
             Color Show = Color.DeepSkyBlue;//Color.FromArgb(255 - Theme.ThemeColorBG.R, 255 - Theme.ThemeColorBG.G, 255 - Theme.ThemeColorBG.B);
-            g_.Clear(Theme.ThemeColorBG);
-            using (SolidBrush sb = new SolidBrush(Show))
+            using (Graphics g_ = this.splitContainer1.CreateGraphics())
             {
-                Rectangle r = this.splitContainer1.SplitterRectangle;
-                Rectangle r_ = new Rectangle(r.X, r.Y, (int)(r.Width * pro), r.Height);
-                g_.FillRectangle(sb, r_);
+                g_.Clear(Theme.ThemeColorBG);
+                using (SolidBrush sb = new SolidBrush(Show))
+                {
+                    Rectangle r = this.splitContainer1.SplitterRectangle;
+                    Rectangle r_ = new Rectangle(r.X, r.Y, (int)(r.Width * pro), r.Height);
+                    g_.FillRectangle(sb, r_);
+                }
             }
-            g_.Dispose();
         }
         //成绩分析
         private void 跟打分析ToolStripMenuItem_Click(object sender, EventArgs e)
@@ -2678,6 +2789,12 @@ namespace WindowsFormsApplication2
 
         private void maChangGet(object sender, KeyEventArgs e)
         {
+            // F1/F2/F5 的功能定义在 Form1_KeyDown，但窗体未设 KeyPreview，输入栏有焦点时收不到。
+            // 只转发这三个功能键：若改用 KeyPreview，Ctrl+左/右、Ctrl+Q 会从光标操作被抢成切换文段。
+            if (e.KeyCode == Keys.F1 || e.KeyCode == Keys.F2 || e.KeyCode == Keys.F5)
+            {
+                Form1_KeyDown(sender, e);
+            }
             if (e.Alt)
                 e.Handled = true;
 
@@ -2727,7 +2844,42 @@ namespace WindowsFormsApplication2
 
         private void textBoxEx1_TextChanged(object sender, EventArgs e)
         {
-            richTextBox2.Text = textBoxEx1.Text;
+            // richTextBox2 是只读镜像框，原来的 Text setter 每次按键都会销毁全文、重建重排。
+            // 这里只对「纯末尾追加且新增内容不含换行」走 AppendText（EM_REPLACESEL）做增量同步。
+            // 基准取 richTextBox2 的真实内容，程序在解绑 TextChanged 期间改动输入栏也不会脱节；
+            // 比较前把 textBoxEx1 的 \r\n 规范成 \n 与 RichTextBox 的索引空间对齐（上一轮回车
+            // 标错的根因）；无 \r\n 时 String.Replace 返回原串，零分配。
+            // 插入/退格/粘贴/回车/重打一律回退原来的全文赋值，行为逐字不变。
+            string raw = textBoxEx1.Text;
+            string now = raw.Replace("\r\n", "\n");
+            string old = richTextBox2.Text;
+            if (now.Length > old.Length && string.CompareOrdinal(now, 0, old, 0, old.Length) == 0)
+            {
+                string delta = now.Substring(old.Length);
+                if (delta.IndexOf('\r') < 0 && delta.IndexOf('\n') < 0)
+                {
+                    int before = richTextBox2.TextLength;
+                    richTextBox2.AppendText(delta);
+                    if (richTextBox2.TextLength == before + delta.Length)
+                    {
+                        // Text setter 后选区在开头；AppendText 会把它移到末尾，复位保持界面一致
+                        richTextBox2.SelectionStart = 0;
+                        richTextBox2.SelectionLength = 0;
+                    }
+                    else
+                    {
+                        richTextBox2.Text = raw; //兜底：只读控件未接受 EM_REPLACESEL
+                    }
+                }
+                else
+                {
+                    richTextBox2.Text = raw; //换行交给 Text setter 统一规范化
+                }
+            }
+            else
+            {
+                richTextBox2.Text = raw;
+            }
             Glob.TypeTextCount = textBoxEx1.TextLength;
             if (this.picBmTips.Checked && Glob.BmTips.Count > 0)
             {
@@ -2811,7 +2963,7 @@ namespace WindowsFormsApplication2
                             this.Show();
                             this.Activate();
                             this.textBoxEx1.Select();
-                            if (Glob.TypeTextCount > 0 && this.textBoxEx1.TextLength != this.richTextBox2.TextLength)
+                            if (Glob.TypeTextCount > 0 && 输入长度转比对长度() != this.richTextBox2.TextLength)
                                 ShowFlowText("已激活跟打器，未设重打~");
                             return;
                         }
@@ -3316,7 +3468,11 @@ namespace WindowsFormsApplication2
             var tl = richTextBox1.TextLength;
             Glob.TextLen = tl;
             Glob.TypeText = richTextBox1.Text;//跟打文字 存储
-            textBoxEx1.MaxLength = tl;
+            // TextBox 的每个换行比原文多占 1 个字符（\r），按原文长度设上限会让含换行的文章
+            // 最后几个字打不进去，导致 TextLenNow 永远到不了 TextLen、跟打无法结算。
+            int 换行数 = 0;
+            foreach (char ch in richTextBox1.Text) { if (ch == '\n') 换行数++; }
+            textBoxEx1.MaxLength = tl + 换行数;
             lblCount.Text = tl.ToString() + "字";
             lblMatchCount.Text = 添雨验证(添雨验证(richTextBox1.Text));
             if (Glob.isPointIt && !Glob.是否智能测词)
@@ -3526,7 +3682,7 @@ namespace WindowsFormsApplication2
 
         private void timer2_Tick(object sender, EventArgs e)
         {
-            int inputL = textBoxEx1.TextLength;
+            int inputL = 输入长度转比对长度(); //统一到 LF 空间：与 len、Glob.TextJc 及结算口径一致
             if (inputL > 5)
             {
                 int len = richTextBox2.TextLength - Glob.TextJc;
@@ -3755,12 +3911,15 @@ namespace WindowsFormsApplication2
         }
         #endregion
 
-        #region 屏蔽输入
+        #region 回车换行处理
         private void maKeyPress(object sender, KeyPressEventArgs e)
         {
+            // 普通回车默认产生 \r，TextBox 会插入 \r\n，与原文 richTextBox1.Text 的 \n 不一致，
+            // 逐字比对会整体错位。改写成 \n，走与 Ctrl+回车相同的换行路径；
+            // Ctrl+回车原本就产生 \n，不进这个分支，行为保持不变。
             if (e.KeyChar == '\r')
             {
-                e.Handled = true;
+                e.KeyChar = '\n';
             }
         }
         #endregion
@@ -3769,23 +3928,32 @@ namespace WindowsFormsApplication2
         #region 即时图表 1000ms
         private void timer3_Tick(object sender, EventArgs e)
         {
-            if (this.textBoxEx1.TextLength >= 10)
+            曲线采样();
+        }
+
+        // 采样 + 定向重绘。除 timer3 外，richTextBox2_TextChanged 也按 1 秒间隔调用：
+        // WM_TIMER/WM_PAINT 是低优先级消息，连打时会被输入消息挤掉，只靠 timer3 曲线会停更。
+        // Update() 只处理本控件挂起的绘制消息，不泵输入消息，
+        // 因此不会像 Application.DoEvents() 那样造成 TextChanged 重入。
+        private void 曲线采样()
+        {
+            上次曲线采样 = DateTime.Now;
+            if (this.textBoxEx1.TextLength < 10) return;
+            try
             {
-                try
+                this.SeriesSpeed.Points.AddY(Glob.chartSpeedTo);
+                if (Glob.chartSpeedTo > 0)
                 {
-                    this.SeriesSpeed.Points.AddY(Glob.chartSpeedTo);
-                    if (Glob.chartSpeedTo > 0)
+                    if (Glob.chartSpeedTo < Glob.MinSplite)
                     {
-                        if (Glob.chartSpeedTo < Glob.MinSplite)
-                        {
-                            Glob.MinSplite = Glob.chartSpeedTo;
-                            this.ChartArea1.AxisY.Minimum = (int)(Glob.MinSplite / 10) * 10;
-                        }
-                        this.ChartArea1.AxisX.Interval = this.SeriesSpeed.Points.Count / 5;
+                        Glob.MinSplite = Glob.chartSpeedTo;
+                        this.ChartArea1.AxisY.Minimum = (int)(Glob.MinSplite / 10) * 10;
                     }
+                    this.ChartArea1.AxisX.Interval = this.SeriesSpeed.Points.Count / 5;
                 }
-                catch { }
             }
+            catch { }
+            this.chartSpeed.Update();
         }
         #endregion
 
@@ -4345,36 +4513,39 @@ namespace WindowsFormsApplication2
         {
             this.UIThread(() =>
                 {
-                    var bmp = new Bitmap(lblBmTips.Width, lblBmTips.Height);
+                    var bmp = 取绘图位图(ref _bmTipsBmp, lblBmTips);
                     using (Graphics g = Graphics.FromImage(bmp))
                     {
+                        g.Clear(Color.Transparent); // 整帧重绘，复用位图必须先清掉上一帧
                         int splitLineWidth = (bmp.Width - bmp.Height) * 2 / 5; //字起点
                         int splitLineWidth2 = (bmp.Width - splitLineWidth - bmp.Height) * 3 / 5;
-                        var solidBrush = new SolidBrush(Color.FromArgb(99, 91, 91));
-                        var ziFont = new Font("宋体", 9f);
-                        var BasePen = new Pen(Theme.ThemeBG);
-                        g.DrawLine(BasePen, bmp.Height + 3, 0, bmp.Height + 3, bmp.Height);
-                        g.DrawLine(BasePen, splitLineWidth + bmp.Height, 0, splitLineWidth + bmp.Height, bmp.Height);
-                        //画重
-                        int radius = bmp.Height - 2;
-                        g.FillPie(new SolidBrush(bmCong(flag)), 2, 1, radius, radius, -360, 360);
-                        g.FillRectangle(new SolidBrush(bmCong(flag)), 1, 1, bmp.Height + 1, bmp.Height - 2);
-                        //画字
-                        SizeF ziSizeF = g.MeasureString(zi, ziFont);
-                        g.DrawString(zi, ziFont, solidBrush, splitLineWidth / 2 - ziSizeF.Width / 2 + bmp.Height + 2,
-                                     bmp.Height / 2 - ziSizeF.Height / 2 + 1);
-                        //画编码
-                        var bmFont = new Font("宋体", 9f);
-                        SizeF bmSizeF = g.MeasureString(bm, bmFont);
-                        if (flag != 0)
+                        using (SolidBrush solidBrush = new SolidBrush(Color.FromArgb(99, 91, 91)))
+                        using (SolidBrush bmBrush = new SolidBrush(flag != 0 ? Color.DarkBlue : Color.FromArgb(99, 91, 91)))
+                        using (Font ziFont = new Font("宋体", 9f))
+                        using (Font bmFont = new Font("宋体", 9f))
+                        using (Pen BasePen = new Pen(Theme.ThemeBG))
                         {
-                            solidBrush = new SolidBrush(Color.DarkBlue);
+                            g.DrawLine(BasePen, bmp.Height + 3, 0, bmp.Height + 3, bmp.Height);
+                            g.DrawLine(BasePen, splitLineWidth + bmp.Height, 0, splitLineWidth + bmp.Height, bmp.Height);
+                            //画重
+                            int radius = bmp.Height - 2;
+                            using (SolidBrush pieBrush = new SolidBrush(bmCong(flag)))
+                            {
+                                g.FillPie(pieBrush, 2, 1, radius, radius, -360, 360);
+                                g.FillRectangle(pieBrush, 1, 1, bmp.Height + 1, bmp.Height - 2);
+                            }
+                            //画字
+                            SizeF ziSizeF = g.MeasureString(zi, ziFont);
+                            g.DrawString(zi, ziFont, solidBrush, splitLineWidth / 2 - ziSizeF.Width / 2 + bmp.Height + 2,
+                                         bmp.Height / 2 - ziSizeF.Height / 2 + 1);
+                            //画编码
+                            SizeF bmSizeF = g.MeasureString(bm, bmFont);
+                            g.DrawString(bm, bmFont, bmBrush,
+                                         splitLineWidth2 / 2 - bmSizeF.Width / 2 + bmp.Height + splitLineWidth + 3,
+                                         bmp.Height / 2 - bmSizeF.Height / 2 + 1);
                         }
-                        g.DrawString(bm, bmFont, solidBrush,
-                                     splitLineWidth2 / 2 - bmSizeF.Width / 2 + bmp.Height + splitLineWidth + 3,
-                                     bmp.Height / 2 - bmSizeF.Height / 2 + 1);
                     }
-                    lblBmTips.Image = bmp;
+                    lblBmTips.Invalidate();
 
                     if (Glob.BmAlls.Count != 0)
                     {
@@ -5699,8 +5870,8 @@ namespace WindowsFormsApplication2
             FileInfo fileDesktop = new FileInfo(desktopPath + "\\添雨跟打器.lnk");
             if (!fileDesktop.Exists)
             {
-                WshShell shell = new WshShell();
-                IWshShortcut shortcut = (IWshShortcut)shell.CreateShortcut(
+                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                dynamic shortcut = shell.CreateShortcut(
                       Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) +
                       "\\添雨跟打器.lnk");
 
