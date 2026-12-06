@@ -93,6 +93,7 @@ namespace WindowsFormsApplication2
             RegisterHotKey(this.Handle, 2, (int)KeyModifiers.None, (Keys.F4)); //获取
             RegisterHotKey(this.Handle, 3, (int)KeyModifiers.None, (Keys.F3)); //重打
             RegisterHotKey(this.Handle, 4, (int)KeyModifiers.None, (Keys.F6)); //发文测试（与 WndProc 的 id 4 分支对齐）
+            RegisterHotKey(this.Handle, 5, (int)KeyModifiers.Alt, Keys.B); //默写：对照区背景在黑色/上一色间切换
             // F5 不再注册为全局热键：由输入栏 KeyDown 转发到 Form1_KeyDown 调用 F5()
 
             //RegisterHotKey(this.Handle, 6, (int)KeyModifiers.None, (Keys.F8)); //接收挑战
@@ -794,7 +795,7 @@ namespace WindowsFormsApplication2
                         //MessageBox.Show("已结束:" + numlist.Length + "\n当前度：" + NewSendText.发文全文.Length);
                         this.textBoxEx1.Clear();
                         richTextBox1.SelectAll();
-                        richTextBox1.SelectionBackColor = Glob.r1Back;
+                        richTextBox1.SelectionBackColor = 当前对照区背景色;
                         richTextBox1.Text = TextAll;
                         Initialize(1);
                         Initialize(2);
@@ -831,7 +832,7 @@ namespace WindowsFormsApplication2
                             }
                             this.textBoxEx1.Clear();
                             richTextBox1.SelectAll();
-                            richTextBox1.SelectionBackColor = Glob.r1Back;
+                            richTextBox1.SelectionBackColor = 当前对照区背景色;
                             richTextBox1.Text = TextAll;
                             Initialize(1);
                             Initialize(2);
@@ -884,7 +885,7 @@ namespace WindowsFormsApplication2
                     //MessageBox.Show("已结束:" + numlist.Length + "\n当前度：" + NewSendText.发文全文.Length);
                     this.textBoxEx1.Clear();
                     richTextBox1.SelectAll();
-                    richTextBox1.SelectionBackColor = Glob.r1Back;
+                    richTextBox1.SelectionBackColor = 当前对照区背景色;
                     richTextBox1.Text = TextAll;
                     Initialize(1);
                     Initialize(2);
@@ -957,7 +958,7 @@ namespace WindowsFormsApplication2
                             }
                             this.textBoxEx1.Clear();
                             richTextBox1.SelectAll();
-                            richTextBox1.SelectionBackColor = Glob.r1Back;
+                            richTextBox1.SelectionBackColor = 当前对照区背景色;
                             richTextBox1.Text = TextAll;
                             Initialize(1);
                             Initialize(2);
@@ -1198,7 +1199,7 @@ namespace WindowsFormsApplication2
                 richTextBox1.SelectionStart = 0;
                 richTextBox1.ScrollToCaret();
                 richTextBox1.SelectionLength = richTextBox1.TextLength;
-                richTextBox1.SelectionBackColor = Glob.r1Back;
+                richTextBox1.SelectionBackColor = 当前对照区背景色;
                 richTextBox1.SelectionColor = Color.Black;
                 richTextBox1.SelectionFont = richTextBox1.Font;
 
@@ -1266,6 +1267,15 @@ namespace WindowsFormsApplication2
         // 即时曲线采样时间戳：WM_TIMER/WM_PAINT 属低优先级消息，移除 Application.DoEvents 后
         // 连打时会被输入消息推迟，改由按键按 1 秒间隔驱动采样。
         private DateTime 上次曲线采样 = DateTime.MinValue;
+        // 默写模式（Alt+B）：把对照区背景临时切成黑色，与黑色正文同色以隐藏尚未输入的原文；
+        // 再按一次恢复切换前的颜色。不改动 Glob.r1Back，避免把黑色写进外观配置。
+        private bool 默写背景开启 = false;
+        private Color 对照区上一背景色 = Color.Empty;
+        // 重置着色时用的底色：默写期间必须跟着变黑，否则回改/重打会把浅色底刷回来而露出原文。
+        private Color 当前对照区背景色
+        {
+            get { return 默写背景开启 ? Color.Black : Glob.r1Back; }
+        }
         // 多行 TextBox 的换行是 \r\n（占 2 个字符），RichTextBox（richTextBox1/2）是 \n（占 1 个）。
         // 回车换行后 textBoxEx1.SelectionStart 会比 richTextBox2.Text 的索引多出光标之前的 \r 个数，
         // 直接拿来判断"是否追加"会让着色区间整体偏移，甚至循环一次都不执行（对照区不再标错）。
@@ -1584,7 +1594,7 @@ namespace WindowsFormsApplication2
                         {
                             richTextBox1.SelectionStart = HisSave[1];
                             richTextBox1.SelectionLength = istep;
-                            richTextBox1.SelectionBackColor = Glob.r1Back;
+                            richTextBox1.SelectionBackColor = 当前对照区背景色;
                             for (int i = HisSave[1]; i <= HisSave[0]; i++)
                             {
                                 if (Glob.FWords.Contains(i))//以标识来计算错误量
@@ -2980,6 +2990,10 @@ namespace WindowsFormsApplication2
                             //this.textBox1.TextChanged += new System.EventHandler(textBoxEx1_TextChanged);
                         }
                     }
+                    else if ((int)m.WParam == 5)
+                    { //Alt+B 默写：对照区背景在黑色与上一色之间切换
+                        切换默写背景();
+                    }
                     break;
 
                 case WM_NCHITTEST:
@@ -3013,6 +3027,40 @@ namespace WindowsFormsApplication2
                     break;
             }
             //base.WndProc(ref m);
+        }
+
+        // Alt+B：对照区背景在黑色（与黑色正文同色，隐藏未输入的原文，便于默写）
+        // 与切换前的颜色之间来回切换。
+        private void 切换默写背景()
+        {
+            Color 目标色;
+            if (!默写背景开启)
+            {
+                对照区上一背景色 = richTextBox1.BackColor;
+                目标色 = Color.Black;
+                默写背景开启 = true;
+            }
+            else
+            {
+                目标色 = 对照区上一背景色;
+                默写背景开启 = false;
+            }
+            richTextBox1.BackColor = 目标色;
+
+            // Initialize(2) 给全文显式设过 SelectionBackColor，字符级底色优先于控件
+            // BackColor，只改 BackColor 是看不出变化的。这里只刷「尚未输入」的一段：
+            // 已输入的字符带打对/打错标记色，保持可见；继续输入时由原着色逻辑接管，
+            // 回改/重打的重置着色走 当前对照区背景色，不会把浅底刷回来。
+            int 起点 = 输入长度转比对长度();
+            if (起点 < 0) 起点 = 0;
+            if (起点 >= richTextBox1.TextLength) return;
+            int 旧起点 = richTextBox1.SelectionStart;
+            int 旧长度 = richTextBox1.SelectionLength;
+            richTextBox1.SelectionStart = 起点;
+            richTextBox1.SelectionLength = richTextBox1.TextLength - 起点;
+            richTextBox1.SelectionBackColor = 目标色;
+            richTextBox1.SelectionStart = 旧起点;
+            richTextBox1.SelectionLength = 旧长度;
         }
 
         private void richText2Event(object sender, PreviewKeyDownEventArgs e)
