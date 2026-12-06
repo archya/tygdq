@@ -114,6 +114,50 @@ namespace WindowsFormsApplication2
             return sing.IniReadValue(section, key, def);
         }
 
+        // ColorDialog 的「自定义颜色」只存在于对话框实例内部，而 TSetup 每次重开都会
+        // new 一个新的 colorDialog1，所以调好的颜色一关设置窗口就没了。这里把 16 个
+        // OLE_COLOR（0x00BBGGRR，白色为 16777215）序列化进 Ttyping.ty 的 [外观]：
+        // 显示对话框前载入、关闭后写回，四个色块共用同一份自定义颜色。
+        private const string 自定义颜色键 = "自定义颜色";
+        private const int 自定义颜色默认值 = 0xFFFFFF;
+
+        private void 载入自定义颜色()
+        {
+            int[] colors = new int[16];
+            for (int i = 0; i < colors.Length; i++) colors[i] = 自定义颜色默认值;
+            string s = IniRead("外观", 自定义颜色键, "");
+            if (!string.IsNullOrEmpty(s))
+            {
+                string[] parts = s.Split(',');
+                for (int i = 0; i < parts.Length && i < colors.Length; i++)
+                {
+                    int v;
+                    if (int.TryParse(parts[i].Trim(), out v)) colors[i] = v;
+                }
+            }
+            this.colorDialog1.CustomColors = colors;
+        }
+
+        private void 保存自定义颜色()
+        {
+            // 没打开过颜色对话框时 CustomColors 可能为空，直接返回，
+            // 避免用默认值把 ini 里已保存的自定义颜色覆盖掉。
+            int[] colors = this.colorDialog1.CustomColors;
+            if (colors == null || colors.Length == 0) return;
+            string[] parts = new string[colors.Length];
+            for (int i = 0; i < colors.Length; i++) parts[i] = colors[i].ToString();
+            _Ini ini = new _Ini("Ttyping.ty");
+            ini.IniWriteValue("外观", 自定义颜色键, string.Join(",", parts));
+        }
+
+        private DialogResult 显示颜色对话框()
+        {
+            载入自定义颜色();
+            DialogResult r = this.colorDialog1.ShowDialog(this);
+            保存自定义颜色();
+            return r;
+        }
+
         public void ShowInputLan()
         {
             InputLanguageCollection iLc = InputLanguage.InstalledInputLanguages;
@@ -418,7 +462,7 @@ namespace WindowsFormsApplication2
         private void buttoncolor1_Click(object sender, EventArgs e)
         {
             this.colorDialog1.Color = buttoncolor1.BackColor;
-            if (this.colorDialog1.ShowDialog(this) == DialogResult.OK)
+            if (显示颜色对话框() == DialogResult.OK)
             {
                 this.buttoncolor1.BackColor = colorDialog1.Color;
             }
@@ -427,7 +471,7 @@ namespace WindowsFormsApplication2
         private void buttoncolor2_Click(object sender, EventArgs e)
         {
             this.colorDialog1.Color = buttoncolor2.BackColor;
-            if (this.colorDialog1.ShowDialog(this) == DialogResult.OK)
+            if (显示颜色对话框() == DialogResult.OK)
             {
                 this.buttoncolor2.BackColor = colorDialog1.Color;
             }
@@ -716,7 +760,7 @@ namespace WindowsFormsApplication2
         private void pictureBoxRight_DoubleClick(object sender, EventArgs e)
         {
             this.colorDialog1.Color = Glob.Right;
-            if (colorDialog1.ShowDialog(this) == DialogResult.OK) {
+            if (显示颜色对话框() == DialogResult.OK) {
                 this.pictureBoxRight.BackColor = colorDialog1.Color;
             }
         }
@@ -724,7 +768,7 @@ namespace WindowsFormsApplication2
         private void pictureBoxFalse_DoubleClick(object sender, EventArgs e)
         {
             this.colorDialog1.Color = Glob.False;
-            if (colorDialog1.ShowDialog(this) == DialogResult.OK)
+            if (显示颜色对话框() == DialogResult.OK)
             {
                 this.pictureBoxFalse.BackColor = colorDialog1.Color;
             }
