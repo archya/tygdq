@@ -47,6 +47,14 @@ namespace TypingPractice.Core
         public int RetryCount { get; set; }
         public string SyncedAtUtc { get; set; }
         public string DetailJson { get; set; }
+
+        // 两阶段软删除：0 正常 / 1 待确认 / 2 已逻辑删除。
+        // 不做物理 DELETE，可按 ClientId 恢复；Query 默认只返回 delete_state < 2。
+        public int DeleteState { get; set; }
+        public string DeleteRequestedAtUtc { get; set; }
+        public string DeleteConfirmedAtUtc { get; set; }
+        public string DeleteOperator { get; set; }
+        public string DeleteReason { get; set; }
     }
 
     /// <summary>

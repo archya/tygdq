@@ -92,6 +92,10 @@
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xml" />
     <Reference Include="WindowsBase" />
+    <Reference Include="System.Data.SQLite">
+      <HintPath>..\lib\System.Data.SQLite.dll</HintPath>
+      <Private>True</Private>
+    </Reference>
   </ItemGroup>
   <ItemGroup>
     <Compile Include="AboutBox.cs">
@@ -204,6 +208,8 @@
     <Compile Include="本地账号\LocalLoginForm.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="练习成绩\SqlitePracticeStore.cs" />
+    <Compile Include="练习成绩\PracticeSnapshot.cs" />
     <Compile Include="发文重写\SendTextStatic.cs">
       <SubType>Form</SubType>
     </Compile>

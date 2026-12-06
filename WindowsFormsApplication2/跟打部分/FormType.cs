@@ -2025,6 +2025,9 @@ namespace WindowsFormsApplication2
                             dataGridView1.Rows.Add(Glob.HaveTypeCount_, DateTime.Now.ToLongTimeString(), Glob.Pre_Cout, Spsend1, jj.ToString("0.00"), mc.ToString("0.00"), Glob.TextHg.ToString(), Glob.TextCz.ToString(), Glob.TextJs.ToString(), TextLen.ToString(), Glob.aTypeWords, ts.ToString("0.00"), title);//增加行
                         }
                         Glob.TextPreCout = this.lblMatchCount.Text;//认证是不是重打
+                        // 每段成绩落库：此时末行还是本段 13 列成绩，且早于累计平均行与 F3() 重置。
+                        // 附加存储静默隔离，任何异常都不能影响跟打主流程。
+                        try { WindowsFormsApplication2.练习成绩.PracticeSnapshot.保存本段成绩(dataGridView1, this.lblTitle.Text); } catch { }
                         Glob.TextTime = DateTime.Now.ToLongTimeString();
                         //成绩信息底色黑
                         this.dataGridView1.Rows[this.dataGridView1.Rows.Count - 1].DefaultCellStyle.BackColor = Color.FromArgb(61, 61, 61);

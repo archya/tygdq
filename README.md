@@ -19,6 +19,7 @@ v0.94.18
 - 设置窗口颜色对话框的「自定义颜色」保存到 `Ttyping.ty` 的 `[外观] 自定义颜色`，重开设置窗口后不再被清空。
 - 补全「帮助 → 快捷键列表」：从原来只列 F3/F4/F5，扩为覆盖 F1~F9、Alt 组合、Ctrl 组合与切换键的完整说明表，并按「跟打与设置 / 载文与文章处理 / 发文与成绩 / 窗口与切换」分成 4 个二级子菜单；对照区启动提示也指向该表。新增条目仅作说明，不注册快捷键、不改变原有按键处理。
 - 新增「菜单 → 本地账号」：可新建本地账号、登录 / 切换 / 退出登录，并在登录窗口内删除账号（需该账号密码 + 二次确认）；账号名与加盐 PBKDF2 密码哈希存 `Ttyping.ty` 的 `[本地账号]`，不强制登录，未登录时成绩归属 `guest`，启动流程与跟打手感不变。
+- **P0b 每段成绩落盘**：打完一段写入运行目录 `Ttyping.db` 的 `practice` 单表（39 列），含 UTC 口径、三层身份、outbox 与两阶段软删除列；写入静默隔离，任何异常都不影响跟打主流程。新增界面为零。
 
 ### 全局热键
 
@@ -40,11 +41,15 @@ v0.94.18
 - **UTC 口径**：存 `finished_at_utc` + `tz_offset_minutes`，`stat_date` 由 UTC 加偏移还原为客户端本地日历日，跨零点按完成时刻归属。
 - **outbox 预留**：`sync_state / remote_id / retry_count / synced_at_utc` 现在就建列，P0 不实现同步，将来服务端按 `client_id` 去重。
 
-当前完成 **P0a（本地账号 + Core 骨架）**：账号存 ini、访客 `guest`、菜单切换，登录窗口内可删除账号；成绩表尚未接入。P0b 再引 SQLite 依赖、建表、在结算处写入。
+当前完成 **P0a + P0b**：P0a 提供本地账号与 Core 骨架；P0b 引入 SQLite、建 `practice` 单表，并在 `FormType.cs` 结算块里加**一处** `Append` 快照调用 —— 位置选在本段 13 列成绩行刚写完、累计平均行（用 `Glob.Per_*` 算）追加之前，也赶在自动发文模式调 `F3()` 重置全局状态之前。本段数值直接读成绩表末行，**不能取 `Glob.Per_*`**（那是累计平均）。**P0b 零 UI**，历史成绩窗口与删除确认框留到 P1。
 
-删除账号只移除 `Ttyping.ty` 的账号条目与可能指向它的 `上次账号` 指针；若删的是当前登录账号，会话立即退回访客。**不级联删除成绩**：P0b 之后 `practice.account_id` 是写入瞬间的 GUID 字符串快照，账号消失后历史行仍可查，同名新建账号会拿到新 GUID，不会继承旧成绩。
+表结构要点：39 列，`client_id UNIQUE`；速度 / 击键 / 码长等派生值与字数 / 键数 / 用时等原始量双存，口径变化后可用 SQL 重算；`stat_date` 按完成时刻的 UTC 加偏移还原的本地日历日归属；`raw_goal` 存成绩全文（可能含 QQ 号 / 群名），`detail_json` 另存本段 13 列原始文本 —— 因为原程序只在生成发文文本时才刷新 `Glob.theLastGoal`，它不一定属于本段，原始行才是必定新鲜、可回溯的屏幕证据。
 
-注意：现有 `[记录]` / `[今日跟打]` 累计量仍是**全机合计**，不按账号拆分；SQLite 明细按 `account_id` 区分。启用前的历史累计无法回填为逐段明细。`Ttyping.db`（P0b 起生成）与 `Ttyping.ty` 一样是本地个人数据，可能含成绩全文里的 QQ 号 / 群名，不提交到仓库。
+删除确认采用**两阶段软删除**：`delete_state` 0 正常 / 1 待确认 / 2 已逻辑删除，另有 `delete_requested_at_utc / delete_confirmed_at_utc / delete_operator / delete_reason`。`IPracticeStore` 预留 `RequestDelete / ConfirmDelete / CancelDelete`（纯字符串，Core 零平台类型）；`Query` 只返回 `< 2`，不做物理 DELETE，可按 `client_id` 恢复。将来做同步时 `delete_state=2` 应发 tombstone 而非成绩正文，否则远端会把已删记录同步回来。软删除不抹除明文：要真正抹掉需物理 DELETE + VACUUM，与「可恢复」二选一。
+
+删账号只移除 `Ttyping.ty` 的账号条目与可能指向它的 `上次账号` 指针；若删的是当前登录账号，会话立即退回访客。**不级联删除成绩**：`practice.account_id` 是写入瞬间的 GUID 字符串快照，账号消失后历史行仍可查，同名新建账号会拿到新 GUID，不会继承旧成绩。
+
+注意：现有 `[记录]` / `[今日跟打]` 累计量仍是**全机合计**，不按账号拆分；SQLite 明细按 `account_id` 区分。启用前的历史累计无法回填为逐段明细。`Ttyping.db`（与 `-wal` / `-shm`）和 `Ttyping.ty` 一样是本地个人数据，可能含成绩全文里的 QQ 号 / 群名，不提交到仓库。数据库走 WAL + `busy_timeout=3000` + 每次写入一条短连接，同目录多个不同名 exe 并存也不会互相卡死。
 
 ## 编译
 
@@ -52,6 +57,8 @@ v0.94.18
 - 引用程序集位于 `refasm/build/.NETFramework/v4.6.1/`，来自官方 `Microsoft.NETFramework.ReferenceAssemblies.net461` 包。
 - 在项目根目录运行 `build.bat`，产物输出到 `build_out/`；可传第 1 参数指定其它输出目录（旧 exe 被进程占用时使用）。
 - 运行时数据（`Ttyping.ty`、`Resources`、`pic`）由脚本从 `Release/` 复制到输出目录。
+- SQLite 依赖本地化在 `lib/`：`System.Data.SQLite.dll`（AnyCPU）+ `lib/x64`、`lib/x86` 下的 `SQLite.Interop.dll`，取自 NuGet `Stub.System.Data.SQLite.Core.NetFramework` 1.0.118.0 的 net46 版（`System.Data.SQLite.Core` 本身是元包）。工程没有 NuGet 还原链路，csproj 用 `<HintPath>` 显式引用。
+- `build.bat` 会把托管 dll 与 `x64/`、`x86/` 两个原生 dll 一起复制到输出目录。**部署时除 exe 外必须同步这 3 个 dll 与 2 个子目录**，否则启动时会报「无法加载 SQLite.Interop.dll」。
 
 ## 说明
 
