@@ -47,6 +47,7 @@ namespace WindowsFormsApplication2
         public Form1()
         {
             InitializeComponent();
+            补全快捷键列表(); //帮助菜单原本只列 F3/F4/F5，这里补成完整说明表
             int spX, spY;
             int spW, spH;
             /*
@@ -5896,6 +5897,63 @@ namespace WindowsFormsApplication2
         private void 换群ToolStripMenuItem1_Click(object sender, EventArgs e)
         {
             F5();
+        }
+
+        /// <summary>
+        /// 把「帮助→快捷键列表」补全为程序里实际生效的快捷键说明表。
+        /// 只追加展示项：ShortcutKeyDisplayString 仅决定右侧显示的文字，不注册快捷键，
+        /// 所以 WndProc 的全局热键、Form1_KeyDown、菜单 ShortcutKeys 的行为一律不变。
+        /// 已有的 F3/F4/F5 三项保留在表首且仍可点击，避免 Designer 与运行时不一致。
+        /// </summary>
+        private void 补全快捷键列表()
+        {
+            ToolStripMenuItem 菜单 = this.快捷键列表ToolStripMenuItem;
+            Action<string, string> 加 = delegate(string 功能, string 键)
+            {
+                ToolStripMenuItem 项 = new ToolStripMenuItem(功能);
+                项.ShortcutKeyDisplayString = 键;
+                菜单.DropDownItems.Add(项);
+            };
+
+            菜单.DropDownItems.Add(new ToolStripSeparator());
+            // 功能键（F3/F4/F5 是表首 Designer 里原有的三项）
+            加("设置...", "F1");
+            加("发文...", "F2");
+            加("发文测试（手动模式发送一段）", "F6");
+            加("发送当前文段", "F7");
+            加("暂停", "F8");
+            加("上次成绩", "F9");
+            加("默写模式（对照区黑／上一色）", "Alt+B");
+
+            菜单.DropDownItems.Add(new ToolStripSeparator());
+            // 载文与文章处理
+            加("从剪切板载文", "Alt+E");
+            加("从QQ窗口手动载文", "Ctrl+S");
+            加("打开练习", "Ctrl+O");
+            加("将目前文章乱序", "Ctrl+Q");
+            加("英文标点换中文标点", "Ctrl+W");
+            加("查询当前编码...", "Ctrl+F");
+            加("检验真伪", "Alt+D");
+            加("老板键", "Alt+Q");
+
+            菜单.DropDownItems.Add(new ToolStripSeparator());
+            // 发文与成绩
+            加("发文状态", "Ctrl+F2");
+            加("发下一段", "Ctrl+R");
+            加("停止发文", "Ctrl+E");
+            加("发送图片成绩", "Ctrl+T");
+            加("击键评定...", "Ctrl+B");
+            加("测速数据...", "Ctrl+E");
+            加("速度分析...", "Ctrl+G");
+
+            菜单.DropDownItems.Add(new ToolStripSeparator());
+            // 窗口与切换
+            加("上一段", "Ctrl+←");
+            加("下一段", "Ctrl+→");
+            加("下一个群", "PageDown");
+            加("撤销输入", "Ctrl+Z");
+            加("切换群（按群序号）", "Ctrl+1~9");
+            加("复位（恢复默认窗口显示）", "Ctrl+D");
         }
 
         //发送到桌面的快捷方式

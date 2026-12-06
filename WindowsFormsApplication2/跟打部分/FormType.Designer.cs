@@ -867,7 +867,7 @@
             this.richTextBox1.Size = new System.Drawing.Size(396, 100);
             this.richTextBox1.TabIndex = 0;
             this.richTextBox1.TabStop = false;
-            this.richTextBox1.Text = "帮助请查看必看说明。快捷键：F3重打或激活跟打器、F4载文（跟打中无效）、F5换群";
+            this.richTextBox1.Text = "帮助请查看必看说明。快捷键：F3重打或激活跟打器、F4载文（跟打中无效）、F5换群；全部快捷键见「帮助-快捷键列表」";
             this.toolTip1.SetToolTip(this.richTextBox1, "跟打对照区");
             this.richTextBox1.HScroll += new System.EventHandler(this.richTextBox1_HScroll);
             this.richTextBox1.VScroll += new System.EventHandler(this.richTextBox1_VScroll);
