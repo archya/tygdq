@@ -399,6 +399,9 @@ namespace WindowsFormsApplication2
             //载入颜色设置
             Glob.r1Back = Color.FromArgb(int.Parse(IniRead("外观", "对照区颜色", "-722948")));
             richTextBox1.BackColor = Glob.r1Back;
+            // 启动时若配置底色不是黑色，把它作为「最近一次非黑背景色」的初值：
+            // 之后即使被设置窗口改黑，Alt+B 仍能切回这个看得见的颜色。
+            if (!是黑色(Glob.r1Back)) 最近非黑对照区背景色 = Glob.r1Back;
             textBoxEx1.BackColor = Color.FromArgb(int.Parse(IniRead("外观", "跟打区颜色", "-722948")));
             Glob.Right = Color.FromArgb(int.Parse(IniRead("外观", "打对颜色", "-8355712")));
             Glob.False = Color.FromArgb(int.Parse(IniRead("外观", "打错颜色", "-38294")));
@@ -1272,14 +1275,25 @@ namespace WindowsFormsApplication2
         // 即时曲线采样时间戳：WM_TIMER/WM_PAINT 属低优先级消息，移除 Application.DoEvents 后
         // 连打时会被输入消息推迟，改由按键按 1 秒间隔驱动采样。
         private DateTime 上次曲线采样 = DateTime.MinValue;
-        // 默写模式（Alt+B）：把对照区背景临时切成黑色，与黑色正文同色以隐藏尚未输入的原文；
-        // 再按一次恢复切换前的颜色。不改动 Glob.r1Back，避免把黑色写进外观配置。
-        private bool 默写背景开启 = false;
-        private Color 对照区上一背景色 = Color.Empty;
-        // 重置着色时用的底色：默写期间必须跟着变黑，否则回改/重打会把浅色底刷回来而露出原文。
+        // 默写模式（Alt+B）：对照区背景在「黑色」与「最近一次非黑背景色」之间来回切换。
+        // 判定一律看 richTextBox1.BackColor 的当前实际值，不再用布尔开关：设置窗口会直接
+        // 改写控件底色（Setup.cs 第 310 行），布尔状态会与屏幕显示脱节。黑色绝不写进记忆，
+        // 所以哪怕配置色也被设成黑色、或连续两次设黑，Alt+B 仍能切回看得见的颜色。
+        // 不改动 Glob.r1Back，避免把临时黑色写进外观配置。
+        private Color 最近非黑对照区背景色 = Color.Empty;
+        // 程序自带默认对照区底色（ini 缺省值 -722948 = RGB 244,247,252）：
+        // 仅在「启动至今从未出现过非黑底色」时兜底，保证第一次按 Alt+B 就有可见变化。
+        private static readonly Color 默认非黑对照区背景色 = Color.FromArgb(-722948);
+        private static bool 是黑色(Color c)
+        {
+            return c.R == 0 && c.G == 0 && c.B == 0;
+        }
+        // 重置着色时用的底色：Initialize(2) 给全文显式设过 SelectionBackColor，字符级底色
+        // 优先于控件 BackColor，所以必须返回真正生效的颜色。读控件实际值而不是 Glob.r1Back，
+        // 因为配置色可能是黑色，或刚由默写切回某个非黑色（两者未必相同）。
         private Color 当前对照区背景色
         {
-            get { return 默写背景开启 ? Color.Black : Glob.r1Back; }
+            get { return richTextBox1.BackColor; }
         }
         // 多行 TextBox 的换行是 \r\n（占 2 个字符），RichTextBox（richTextBox1/2）是 \n（占 1 个）。
         // 回车换行后 textBoxEx1.SelectionStart 会比 richTextBox2.Text 的索引多出光标之前的 \r 个数，
@@ -3037,21 +3051,23 @@ namespace WindowsFormsApplication2
             //base.WndProc(ref m);
         }
 
-        // Alt+B：对照区背景在黑色（与黑色正文同色，隐藏未输入的原文，便于默写）
-        // 与切换前的颜色之间来回切换。
+        // Alt+B：黑色（与黑色正文同色，隐藏未输入的原文，便于默写）↔ 最近一次非黑背景色。
+        // 看当前控件实际底色而不是布尔状态：设置窗口随时可能把底色改成黑色，
+        // 用布尔状态会出现「两次都切到黑色、屏幕毫无变化」的死角。
         private void 切换默写背景()
         {
+            Color 现底色 = richTextBox1.BackColor;
             Color 目标色;
-            if (!默写背景开启)
+            if (是黑色(现底色))
             {
-                对照区上一背景色 = richTextBox1.BackColor;
-                目标色 = Color.Black;
-                默写背景开启 = true;
+                // 黑色不覆盖记忆；若启动至今从未出现过非黑底色，用程序默认浅色兜底。
+                目标色 = 最近非黑对照区背景色.IsEmpty
+                    ? 默认非黑对照区背景色 : 最近非黑对照区背景色;
             }
             else
             {
-                目标色 = 对照区上一背景色;
-                默写背景开启 = false;
+                最近非黑对照区背景色 = 现底色;
+                目标色 = Color.Black;
             }
             richTextBox1.BackColor = 目标色;
 
@@ -5942,7 +5958,7 @@ namespace WindowsFormsApplication2
                 跟打.DropDownItems.Add(项); //F3 重打、F4 载文、F5 换群：Designer 原有的可点击项
             加(跟打, "发文测试（手动模式发送一段）", "F6");
             加(跟打, "暂停", "F8");
-            加(跟打, "默写模式（对照区黑／上一色）", "Alt+B");
+            加(跟打, "默写模式（对照区黑／最近非黑底色）", "Alt+B");
 
             ToolStripMenuItem 载文 = 分组("载文与文章处理");
             加(载文, "从剪切板载文", "Alt+E");
