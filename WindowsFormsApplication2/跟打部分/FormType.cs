@@ -21,6 +21,7 @@ using System.Drawing.Text;
 using WindowsFormsApplication2.检查更新;
 using WindowsFormsApplication2.编码提示;
 using WindowsFormsApplication2.本地账号;
+using WindowsFormsApplication2.练习成绩;
 
 //发送桌面的快捷方式
 
@@ -50,6 +51,7 @@ namespace WindowsFormsApplication2
             InitializeComponent();
             补全快捷键列表(); //帮助菜单原本只列 F3/F4/F5，这里补成完整说明表
             挂载本地账号菜单(); //菜单→本地账号：登录/切换/登出；不弹启动框、不阻断跟打
+            挂载历史成绩菜单(); //P1-1b：菜单→历史成绩（只读窗口），不动 Designer
             int spX, spY;
             int spW, spH;
             /*
@@ -6014,6 +6016,21 @@ namespace WindowsFormsApplication2
 
             this.TSMI1.DropDownItems.Add(new ToolStripSeparator());
             this.TSMI1.DropDownItems.Add(账号菜单);
+        }
+
+        /// <summary>
+        /// P1-1b：「菜单 → 历史成绩」只读窗口。沿用纯代码挂载，不动 Designer。
+        /// 可见范围一律由 PracticeQueryPolicy / AccessPolicy 决定，本层不拼 account_id，
+        /// 也不提供跨账号开关；删除确认框是 P1-2 的范围，本步不放任何删除入口。
+        /// </summary>
+        private void 挂载历史成绩菜单()
+        {
+            ToolStripMenuItem 历史项 = new ToolStripMenuItem("历史成绩...");
+            历史项.Click += delegate(object s, EventArgs e)
+            {
+                using (HistoryForm f = new HistoryForm()) f.ShowDialog(this);
+            };
+            this.TSMI1.DropDownItems.Add(历史项);
         }
 
         //发送到桌面的快捷方式

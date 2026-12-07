@@ -55,9 +55,11 @@ v0.94.18
 
 审计全量接入（第 6 步）：`audit_log` append-only、只 INSERT，底层写入自带 `try/catch` 静默隔离（审计失败绝不阻断登录或跟打）。事件清单 = 已有的 `account_migrate` / `admin_bootstrap` / `account_create` / `account_delete(_denied)` / `password_change(_rejected)`，加上新增的三类会话事件 `account_login` / `account_switch` / `account_logout`，以及两类 `result=denied` 失败留痕 `login_failed` / `account_delete_password_failed`。**actor 必须是切换前的身份快照**：登录由 guest 发起（actor=guest、target=新账号）、切换由旧账号发起、登出由被登出账号发起；启动静默恢复**不记审计**，避免 append-only 表被每次启动刷屏。审计绝不记录密码明文、哈希或成绩原文；「成绩软删 / 恢复 / 导出」「角色变更」「审计查看 UI」留到 P1（当前没有对应界面）。
 
-### P1-1 历史成绩窗口（进行中）
+### P1-1 历史成绩窗口（1a / 1b 已交付）
 
 **P1-1a 身份消歧（保留名 + 显示 ID）**：内置访客不是 db 条目而是保留字符串 `guest`，若允许注册同名账号，`account_display_name` 与审计 detail「会话：访客 → guest」会分不清两者；更关键的是 `管理员引导()` 在 0 个 admin 时按 `a.Name == "admin"` 找候选并提升，允许新建同名 `admin` 等于开了一条提权路径。因此 `LocalAccountStore.新建()` 禁用保留名 `guest / admin / 访客 / system`（忽略大小写），**校验只作用于新建，存量同名账号一律不改动、不删用户数据**；管理员引导走内部 `新建核心(..., 允许保留名=true)`，否则 bootstrap 会被自己的规则拦死。身份显示上，菜单「当前」直接带完整 `account_id`（访客标注「内置访客 guest」），登录窗口账号栏旁显示解析到账号的 ID 前缀；P1-1b 的历史成绩窗口会加完整 `account_id` 列来区分同名账号产生的段。
+
+**P1-1b 只读历史成绩窗口（已交付）**：新增纯代码 `练习成绩/HistoryForm.cs`，沿用 `挂载本地账号菜单()` 的模式挂到 `TSMI1.DropDownItems`，不动 Designer；本步**不放删除按钮**（两阶段软删除确认框留 P1-2）。查询一律走 `PracticeQueryPolicy.生成()`：访客强制只看 `guest` 段、普通用户强制只看自己、管理员看全部，**不提供跨账号开关**，逐行再用 `AccessPolicy.Check(Read)` 兜一次。列表带完整 `account_id` 列与「内置访客段 / 具名账号段」标识列 —— 判定看 ID 不看显示名，这是同名账号混淆的最终落点。默认 `IncludeDeleted=false`，`Limit=500 + Offset` 做上一页 / 下一页；`delete_state=1` 仍会查出并标注「待确认删除」，`state=2` 需 `IncludeDeleted=true` 才可见。详情区展示 UTC 与按 `tz_offset_minutes` 还原的本地时间、`account_display_name` 快照（**不回查账号表**）、软删状态与 `client_id`；`raw_goal` 为空时明确标注「原文未刷新」，改展示 `detail_json` 里必定新鲜的 13 列屏幕成绩（列序沿用 `FormType.Designer.cs` 的 序 / 时间 / 段号 / 速度 / 击键 / 码长 / 回改 / 错字 / 键数 / 字数 / 打词 / 用时 / 群）。窗口全程只读，读取失败只在本窗口内提示，不影响跟打主流程。
 
 表结构要点：39 列，`client_id UNIQUE`；速度 / 击键 / 码长等派生值与字数 / 键数 / 用时等原始量双存，口径变化后可用 SQL 重算；`stat_date` 按完成时刻的 UTC 加偏移还原的本地日历日归属；`raw_goal` 存成绩全文（可能含 QQ 号 / 群名），`detail_json` 另存本段 13 列原始文本 —— 因为原程序只在生成发文文本时才刷新 `Glob.theLastGoal`，它不一定属于本段，原始行才是必定新鲜、可回溯的屏幕证据。
 
