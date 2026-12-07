@@ -271,6 +271,25 @@ VALUES
             }
         }
 
+        /// <summary>
+        /// P1-5 角色变更：只改 role 与 updated_at_utc 两列，绝不触碰
+        /// salt / hash / must_change_password / name / account_id。
+        /// 影响行数保护：账号被别的会话删掉时返回 0，避免「点了没反应还以为成功」。
+        /// </summary>
+        public void 设置角色(string accountId, string role)
+        {
+            using (SQLiteConnection c = 打开())
+            using (SQLiteCommand cmd = new SQLiteCommand(
+                "UPDATE local_account SET role=@role, updated_at_utc=@t WHERE account_id=@id", c))
+            {
+                加参(cmd, "@id", accountId);
+                加参(cmd, "@role", role);
+                加参(cmd, "@t", Utc(DateTime.UtcNow));
+                if (cmd.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("该账号状态已变化，请刷新后重试。");
+            }
+        }
+
         /// <summary>强制改密：换新 salt / hash 并清标记。不提供改回初始密码的旁路。</summary>
         public void 改密(string accountId, string salt, string hash)
         {

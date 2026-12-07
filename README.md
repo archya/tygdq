@@ -53,7 +53,7 @@ v0.94.18
 
 权限收口（第 5 步）：登录窗口的账号栏改为**可选择 + 可手动输入**，下拉列表只列当前主体按 `AccessPolicy` 有权 `Read` 的账号名（访客为空、普通用户只有自己、管理员全部），不再为「认证前账号选择器」显式豁免列出全部账号；列表里没有的账号直接输入名称 + 密码即可登录 —— 这一步是**认证**而非授权，只暴露名称字符串，不把 salt / hash / role 交给 UI，名称必须精确匹配。成绩写入点不插策略检查（`Create` 恒放行，且 `IPracticeStore` 没有 `Update` 方法，「成绩 U 禁止」天然成立）；将来 P1 的历史成绩窗口一律通过 `练习成绩/PracticeQueryPolicy.生成()` 取查询条件，由 `AccessPolicy.ScopeOf()` 决定可见范围，UI 不自己拼 `account_id`。`PracticeQuery` 现在带 `Offset` 分页与 `IncludeDeleted`（默认仍只看 `delete_state<2`，置 true 才连已软删行一起返回），避免 P1 再改接口签名。
 
-审计全量接入（第 6 步）：`audit_log` append-only、只 INSERT，底层写入自带 `try/catch` 静默隔离（审计失败绝不阻断登录或跟打）。事件清单 = 已有的 `account_migrate` / `admin_bootstrap` / `account_create` / `account_delete(_denied)` / `password_change(_rejected)`，加上新增的三类会话事件 `account_login` / `account_switch` / `account_logout`，以及两类 `result=denied` 失败留痕 `login_failed` / `account_delete_password_failed`。**actor 必须是切换前的身份快照**：登录由 guest 发起（actor=guest、target=新账号）、切换由旧账号发起、登出由被登出账号发起；启动静默恢复**不记审计**，避免 append-only 表被每次启动刷屏。审计绝不记录密码明文、哈希或成绩原文；**成绩软删**已在 P1-2 接入（新增 `practice_delete_*` 四类事件），**恢复**已在 P1-3 接入（新增 `practice_restore` / `practice_restore_denied`），**导出**已在 P1-4 接入（新增 `practice_export` / `practice_export_denied`），「角色变更」「审计查看 UI」仍留待后续 P1 步骤。
+审计全量接入（第 6 步）：`audit_log` append-only、只 INSERT，底层写入自带 `try/catch` 静默隔离（审计失败绝不阻断登录或跟打）。事件清单 = 已有的 `account_migrate` / `admin_bootstrap` / `account_create` / `account_delete(_denied)` / `password_change(_rejected)`，加上新增的三类会话事件 `account_login` / `account_switch` / `account_logout`，以及两类 `result=denied` 失败留痕 `login_failed` / `account_delete_password_failed`。**actor 必须是切换前的身份快照**：登录由 guest 发起（actor=guest、target=新账号）、切换由旧账号发起、登出由被登出账号发起；启动静默恢复**不记审计**，避免 append-only 表被每次启动刷屏。审计绝不记录密码明文、哈希或成绩原文；**成绩软删**已在 P1-2 接入（新增 `practice_delete_*` 四类事件），**恢复**已在 P1-3 接入（新增 `practice_restore` / `practice_restore_denied`），**导出**已在 P1-4 接入（新增 `practice_export` / `practice_export_denied`），**角色变更**已在 P1-5 接入（新增 `account_role_change` / `account_role_change_denied`），「审计查看 UI」仍留待后续 P1 步骤。
 
 ### P1-1 历史成绩窗口（1a / 1b 已交付）
 
@@ -81,7 +81,7 @@ v0.94.18
 
 ### P1-3 恢复与「显示已逻辑删除」开关（本步）
 
-**范围**：只做「恢复 + 显示开关」，补齐 P1-2 定稿时明确留的口子；统计 / 导出已在 P1-4 落地，角色变更 / 审计查看 UI 仍是各自独立的后续增量。
+**范围**：只做「恢复 + 显示开关」，补齐 P1-2 定稿时明确留的口子；统计 / 导出已在 P1-4 落地，角色变更已在 P1-5 落地，审计查看 UI 仍是后续增量。
 
 **显示开关**：`HistoryForm` 顶部新增 `显示已逻辑删除（仅管理员）` 复选框，只有 `Principal.IsAdmin` 为真时可用；切换时把 `offset` 归零，避免换查询集合后落到空页。查询仍走 `PracticeQueryPolicy.生成()`：`IncludeDeleted` 原样透传到 `SqlitePracticeStore.Query`（默认带 `AND delete_state<2`，勾选后省略该条件），而 `AccountId` 仍由 `AccessPolicy.ScopeOf()` 覆盖，逐行再用 `Check(Read)` 兜一次 —— 即使手工传入 `IncludeDeleted=true` 也看不到别人的段。窗口层还把 `IncludeDeleted` 与 `IsAdmin` 相与，双重保险。开关是纯显示动作，不写库、不记审计；非管理员的状态栏会提示「仅管理员可用」。
 
@@ -104,6 +104,18 @@ v0.94.18
 **CSV**：UTF-8 with BOM（Excel 直接打开中文不乱码）、逗号分隔、字段含 `,` / `"` / 回车 / 换行时双引号包裹并把内部 `"` 写成 `""`、行尾 `\r\n`、数字用 `InvariantCulture`。26 个结构化列，含完整 `account_id` / `client_id` / 身份标识 / 删除状态；**不导出 `raw_goal`（实测恒空、可能含 QQ 号 / 群名）与 `detail_json`（JSON 内嵌逗号引号）**。落盘走 `SaveFileDialog`（默认「我的文档」、文件名 `添雨跟打器_成绩_yyyyMMdd_HHmmss.csv`），先在内存拼完整文本再一次 `File.WriteAllText`，写失败不留半成品。CSV 属本地个人数据，请自行保管。
 
 **审计**：新增 `practice_export`（ok）与 `practice_export_denied`（无权限 / 无会话 / 密码错 / 写文件失败），`target_type=practice_export`、`target_id=文件名`，`detail` 只记可见范围、行数、日期跨度、文件名，**绝不记成绩数值、成绩全文、密码或完整路径**；保存对话框取消不记审计。所有异常只在历史成绩窗口状态栏提示，不弹框、不影响跟打。
+
+### P1-5 角色变更（本步）
+
+**范围**：把已定稿的 `Operation.Grant` 判定接上真正的对外 API 与界面，只做 `user ⇄ admin`，**不产生 `role='guest'` 的 db 条目**（`guest` 是内置访客的保留串，不是账号角色；同名账号仍按 `account_id` 物理隔离）。不改 `AccessPolicy` 任何判定，不动 Designer，不碰成绩表。
+
+**与 `删除()` 的关键差别**：删账号沿用 `当前主体(a)` —— 目标账号凭自己的密码做 step-up，才保留「访客也能删自己账号」的既有行为；角色变更若照抄同一个写法，任何用户都能借目标账号绕过「仅 admin」，因此 `变更角色()` 必须取 `LocalAccountSession.当前主体()`。reauth 验的是**当前管理员自己的密码**，不是目标账号密码（与 P1-3 恢复、P1-4 导出一致）；`must_change_password` 的主体被 Core 总门槛拦下。
+
+**存储层**：`SqliteAccountStore.设置角色(id, role)` 一条 `UPDATE local_account SET role=@role, updated_at_utc=@t WHERE account_id=@id`，**只改 2 列**，绝不触碰 `salt / hash / must_change_password / name / account_id`；`ExecuteNonQuery()!=1` 抛「该账号状态已变化，请刷新后重试。」防跨会话删除竞态。成功后同步内存列表里的 `a.Role` 即可 —— `当前主体()` 每次动态读它，**自我降权立即生效**，会话 ID 不需要改。
+
+**界面**：新增纯代码 `本地账号/RoleChangeForm.cs`，挂「菜单 → 本地账号 → 角色变更...（仅管理员）」，`DropDownOpening` 按 `当前主体().IsAdmin` 启用，窗口内再判一次；账号下拉按 `Check(Read)` 过滤、绑定账号对象并显示完整 `account_id`（避免同名混淆），只显示名称 / ID / 角色，不显示 salt / hash。与 P1-2 / P1-3 / P1-4 确认框同范式：**不设 `AcceptButton`、默认落在取消**。「角色无变化」与「降权最后一个管理员」先在 UI 禁用，Core 的 `Check(Grant)` 再兜一次；降权自己允许（Core 只禁最后一个 admin），但提交前额外二次确认并明确提示会失去管理员权限。
+
+**审计**：新增 `account_role_change`（ok）与 `account_role_change_denied`（仅权限拒绝与密码验证失败：无权限 / 无会话 / 最后一个 admin / 管理员密码错），`target_type=local_account`、`target_id=目标 account_id`，actor 取当前会话（不切换会话），`detail` 只记目标账号名与原→新角色，**绝不记密码、哈希或成绩数据**。参数无效、角色无变化、并发状态变化不是权限拒绝，由窗口 / store 直接抛出提示，不写审计；底层写审计自带 `try/catch`，失败绝不阻断账号操作。
 
 ## 编译
 

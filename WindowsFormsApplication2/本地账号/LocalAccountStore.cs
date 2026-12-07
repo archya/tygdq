@@ -337,6 +337,51 @@ namespace WindowsFormsApplication2.本地账号
         }
 
         /// <summary>
+        /// P1-5 角色变更（仅管理员）。与 删除() 的关键差别：
+        /// 删除用 当前主体(a) —— 目标账号凭自己的密码做 step-up，才保留
+        /// 「访客也能删自己账号」的既有行为；角色变更必须用当前会话主体，
+        /// 否则任何用户都能借目标账号绕过「仅 admin」判定。
+        /// reauth 验的是操作者（当前管理员）自己的密码，不是目标账号密码。
+        /// 只改 role，不动凭据与 must_change_password；审计 detail 只记角色变化。
+        /// </summary>
+        public void 变更角色(LocalAccount 目标, string 新角色, string 操作者密码)
+        {
+            if (目标 == null) throw new ArgumentException("请先选择要变更角色的账号。");
+            if (!列表.Contains(目标)) throw new ArgumentException("该账号不在本机账号列表中。");
+            if (新角色 != Roles.User && 新角色 != Roles.Admin)
+                throw new ArgumentException("角色只能是普通用户或管理员。");
+            if (目标.Role == 新角色) throw new ArgumentException("该账号已经是这个角色，无需变更。");
+
+            Principal actor = 当前主体();
+            Decision d = AccessPolicy.Check(actor, ResourceKind.Account, Operation.Grant,
+                目标.Id, 目标.Role == Roles.Admin, 是最后一个管理员(目标));
+            if (!d.Allowed)
+            {
+                写审计("account_role_change_denied", "local_account", 目标.Id,
+                    d.Reason + "（账号 " + 目标.Name + "）", "denied");
+                throw new ArgumentException(d.Reason);
+            }
+
+            if (d.RequiresReauth)
+            {
+                LocalAccount 操作者 = 按Id查找(LocalAccountSession.CurrentAccountId);
+                if (操作者 == null || !校验(操作者, 操作者密码))
+                {
+                    写审计("account_role_change_denied", "local_account", 目标.Id,
+                        "变更角色时管理员密码验证失败（账号 " + 目标.Name + "）", "denied");
+                    throw new ArgumentException("管理员密码不正确，无法变更角色。");
+                }
+            }
+
+            db.设置角色(目标.Id, 新角色);
+            string 原角色 = 目标.Role;
+            目标.Role = 新角色;
+            // 会话 ID 不变：当前主体() 每次从内存列表读 Role，自我降权会立即生效。
+            写审计("account_role_change", "local_account", 目标.Id,
+                "账号 " + 目标.Name + " 角色：" + 原角色 + " → " + 新角色, "ok");
+        }
+
+        /// <summary>
         /// P0.5 第 6 步：显式 actor 版本。会话切换类事件必须在「改会话之前」
         /// 捕获旧身份快照传入，否则 actor 会错记成切换后的新账号。
         /// 底层 SqliteAccountStore.写审计 自带 try/catch，失败静默不阻断任何操作。

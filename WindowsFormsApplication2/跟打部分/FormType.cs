@@ -6020,6 +6020,14 @@ namespace WindowsFormsApplication2
             账号菜单.DropDownItems.Add(登录项);
             账号菜单.DropDownItems.Add(登出项);
 
+            // P1-5：角色变更只在管理员会话下可用；窗口内还会再判一次 IsAdmin。
+            ToolStripMenuItem 角色项 = new ToolStripMenuItem("角色变更...（仅管理员）");
+            角色项.Click += delegate(object s, EventArgs e)
+            {
+                using (RoleChangeForm f = new RoleChangeForm()) f.ShowDialog(this);
+            };
+            账号菜单.DropDownItems.Add(角色项);
+
             账号菜单.DropDownOpening += delegate(object s, EventArgs e)
             {
                 // P1-1a：带完整 account_id，避免「名为 guest 的账号」与内置访客在菜单里混淆。
@@ -6028,6 +6036,8 @@ namespace WindowsFormsApplication2
                     + (LocalAccountSession.IsGuest ? " [内置访客 guest]" : " [账号 " + id + "]");
                 当前.ToolTipText = "account_id：" + id;
                 登出项.Enabled = !LocalAccountSession.IsGuest;
+                角色项.Enabled = LocalAccountSession.当前主体().IsAdmin
+                    && !LocalAccountSession.当前主体().MustChangePassword;
             };
 
             this.TSMI1.DropDownItems.Add(new ToolStripSeparator());
