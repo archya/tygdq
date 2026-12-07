@@ -162,9 +162,13 @@ namespace WindowsFormsApplication2.本地账号
 
         private void 登录点击(object sender, EventArgs e)
         {
+            string 名称 = cboAccounts.Text == null ? "" : cboAccounts.Text.Trim();
             LocalAccount a = 解析账号();
             if (a == null)
             {
+                // P0.5 第 6 步：认证失败也留痕（denied），detail 只记输入的名称，绝不记密码。
+                LocalAccountSession.写拒绝审计("login_failed", "",
+                    "登录失败：账号名不存在（输入：" + 名称 + "）");
                 MessageBox.Show(this, "请输入或选择账号名称，或在下方新建。", "本地账号");
                 cboAccounts.Focus();
                 return;
@@ -172,6 +176,8 @@ namespace WindowsFormsApplication2.本地账号
             LocalAccountStore store = LocalAccountSession.Store;
             if (store == null || !store.校验(a, txtPassword.Text))
             {
+                LocalAccountSession.写拒绝审计("login_failed", a.Id,
+                    "登录失败：密码不正确（账号 " + a.Name + "）");
                 MessageBox.Show(this, "密码不正确。", "本地账号");
                 txtPassword.Focus();
                 return;
@@ -223,6 +229,8 @@ namespace WindowsFormsApplication2.本地账号
             if (store == null) return;
             if (!store.校验(a, txtPassword.Text))
             {
+                LocalAccountSession.写拒绝审计("account_delete_password_failed", a.Id,
+                    "删除账号时密码验证失败（" + a.Name + "）");
                 MessageBox.Show(this, "请输入该账号的正确密码，才能删除。", "删除本地账号");
                 txtPassword.Focus();
                 return;

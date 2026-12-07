@@ -8,6 +8,7 @@ namespace WindowsFormsApplication2.本地账号
     /// P0.5 第 2 步：账号改由 SQLite 读取，数据库异常时退回访客，不阻断启动。
     /// P0.5 第 4 步：启动时执行管理员引导；仅在创建初始 admin 时弹出一次强制设密框。
     /// P0.5 第 5 步：向平台层查询策略暴露 Core 的纯逻辑主体。
+    /// P0.5 第 6 步：会话切换统一写审计，actor 用切换前的身份快照。
     /// </summary>
     public static class LocalAccountSession
     {
@@ -41,7 +42,8 @@ namespace WindowsFormsApplication2.本地账号
                 LocalAccount 恢复 = store.按Id查找(store.读上次账号());
                 // 手改 ini 指针也不能绕过初始 admin 的强制改密；设为(null) 会把指针清成 guest。
                 if (恢复 != null && 恢复.MustChangePassword) 恢复 = null;
-                设为(恢复);
+                // 启动静默恢复不记审计：append-only 表不该被每次启动刷屏。
+                设为(恢复, false);
             }
             catch
             {
@@ -67,18 +69,51 @@ namespace WindowsFormsApplication2.本地账号
 
         public static void 登录(LocalAccount a)
         {
-            设为(a);
+            设为(a, true);
         }
 
         public static void 切到访客()
         {
-            设为(null);
+            设为(null, true);
         }
 
-        private static void 设为(LocalAccount a)
+        /// <summary>
+        /// P0.5 第 6 步：认证失败等 denied 事件的统一入口。
+        /// actor 取当前会话（此时尚未切换），detail 由调用方给出，绝不记录密码明文。
+        /// </summary>
+        public static void 写拒绝审计(string action, string targetId, string detail)
         {
-            CurrentAccountId = a == null ? LocalAccountStore.访客Id : a.Id;
-            CurrentDisplayName = a == null ? "访客" : a.Name;
+            if (store == null) return;
+            store.写审计事件(action, "local_account", targetId, detail, "denied",
+                string.IsNullOrEmpty(CurrentAccountId) ? LocalAccountStore.访客Id : CurrentAccountId,
+                string.IsNullOrEmpty(CurrentDisplayName) ? "访客" : CurrentDisplayName);
+        }
+
+        /// <summary>
+        /// 冲突② 的落点：审计的 actor 必须是「切换前」的身份快照。
+        /// 旧身份在改会话之前先取出来，登录由 guest 发起、切换由旧账号发起、
+        /// 登出由被登出的账号发起；actor 绝不能变成切换后的新账号。
+        /// 会话没变（如已是访客再点访客继续）不记，避免无意义留痕。
+        /// </summary>
+        private static void 设为(LocalAccount a, bool 记审计)
+        {
+            string 旧Id = string.IsNullOrEmpty(CurrentAccountId) ? LocalAccountStore.访客Id : CurrentAccountId;
+            string 旧名 = string.IsNullOrEmpty(CurrentDisplayName) ? "访客" : CurrentDisplayName;
+            string 新Id = a == null ? LocalAccountStore.访客Id : a.Id;
+            string 新名 = a == null ? "访客" : a.Name;
+
+            bool 变化 = 旧Id != 新Id;
+            CurrentAccountId = 新Id;
+            CurrentDisplayName = 新名;
+
+            if (记审计 && store != null && 变化)
+            {
+                string action = a == null ? "account_logout"
+                    : (旧Id == LocalAccountStore.访客Id ? "account_login" : "account_switch");
+                store.写审计事件(action, "local_account", 新Id,
+                    "会话：" + 旧名 + " → " + 新名, "ok", 旧Id, 旧名);
+            }
+
             if (store != null) store.写上次账号(CurrentAccountId);
         }
     }

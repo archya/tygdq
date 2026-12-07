@@ -53,6 +53,8 @@ v0.94.18
 
 权限收口（第 5 步）：登录窗口的账号栏改为**可选择 + 可手动输入**，下拉列表只列当前主体按 `AccessPolicy` 有权 `Read` 的账号名（访客为空、普通用户只有自己、管理员全部），不再为「认证前账号选择器」显式豁免列出全部账号；列表里没有的账号直接输入名称 + 密码即可登录 —— 这一步是**认证**而非授权，只暴露名称字符串，不把 salt / hash / role 交给 UI，名称必须精确匹配。成绩写入点不插策略检查（`Create` 恒放行，且 `IPracticeStore` 没有 `Update` 方法，「成绩 U 禁止」天然成立）；将来 P1 的历史成绩窗口一律通过 `练习成绩/PracticeQueryPolicy.生成()` 取查询条件，由 `AccessPolicy.ScopeOf()` 决定可见范围，UI 不自己拼 `account_id`。`PracticeQuery` 现在带 `Offset` 分页与 `IncludeDeleted`（默认仍只看 `delete_state<2`，置 true 才连已软删行一起返回），避免 P1 再改接口签名。
 
+审计全量接入（第 6 步）：`audit_log` append-only、只 INSERT，底层写入自带 `try/catch` 静默隔离（审计失败绝不阻断登录或跟打）。事件清单 = 已有的 `account_migrate` / `admin_bootstrap` / `account_create` / `account_delete(_denied)` / `password_change(_rejected)`，加上新增的三类会话事件 `account_login` / `account_switch` / `account_logout`，以及两类 `result=denied` 失败留痕 `login_failed` / `account_delete_password_failed`。**actor 必须是切换前的身份快照**：登录由 guest 发起（actor=guest、target=新账号）、切换由旧账号发起、登出由被登出账号发起；启动静默恢复**不记审计**，避免 append-only 表被每次启动刷屏。审计绝不记录密码明文、哈希或成绩原文；「成绩软删 / 恢复 / 导出」「角色变更」「审计查看 UI」留到 P1（当前没有对应界面）。
+
 表结构要点：39 列，`client_id UNIQUE`；速度 / 击键 / 码长等派生值与字数 / 键数 / 用时等原始量双存，口径变化后可用 SQL 重算；`stat_date` 按完成时刻的 UTC 加偏移还原的本地日历日归属；`raw_goal` 存成绩全文（可能含 QQ 号 / 群名），`detail_json` 另存本段 13 列原始文本 —— 因为原程序只在生成发文文本时才刷新 `Glob.theLastGoal`，它不一定属于本段，原始行才是必定新鲜、可回溯的屏幕证据。
 
 删除确认采用**两阶段软删除**：`delete_state` 0 正常 / 1 待确认 / 2 已逻辑删除，另有 `delete_requested_at_utc / delete_confirmed_at_utc / delete_operator / delete_reason`。`IPracticeStore` 预留 `RequestDelete / ConfirmDelete / CancelDelete`（纯字符串，Core 零平台类型）；`Query` 只返回 `< 2`，不做物理 DELETE，可按 `client_id` 恢复。将来做同步时 `delete_state=2` 应发 tombstone 而非成绩正文，否则远端会把已删记录同步回来。软删除不抹除明文：要真正抹掉需物理 DELETE + VACUUM，与「可恢复」二选一。

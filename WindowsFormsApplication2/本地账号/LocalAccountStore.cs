@@ -306,12 +306,23 @@ namespace WindowsFormsApplication2.本地账号
             写审计("account_delete", "local_account", a.Id, "删除账号 " + a.Name, "ok");
         }
 
+        /// <summary>
+        /// P0.5 第 6 步：显式 actor 版本。会话切换类事件必须在「改会话之前」
+        /// 捕获旧身份快照传入，否则 actor 会错记成切换后的新账号。
+        /// 底层 SqliteAccountStore.写审计 自带 try/catch，失败静默不阻断任何操作。
+        /// </summary>
+        public void 写审计事件(string action, string targetType, string targetId,
+            string detail, string result, string actorId, string actorName)
+        {
+            db.写审计(action, actorId, actorName, targetType, targetId, detail, result);
+        }
+
+        /// <summary>既有账号操作的审计：actor 取当前会话（这些操作不切换会话）。</summary>
         private void 写审计(string action, string targetType, string targetId, string detail, string result)
         {
-            db.写审计(action,
+            写审计事件(action, targetType, targetId, detail, result,
                 string.IsNullOrEmpty(LocalAccountSession.CurrentAccountId) ? 访客Id : LocalAccountSession.CurrentAccountId,
-                string.IsNullOrEmpty(LocalAccountSession.CurrentDisplayName) ? "访客" : LocalAccountSession.CurrentDisplayName,
-                targetType, targetId, detail, result);
+                string.IsNullOrEmpty(LocalAccountSession.CurrentDisplayName) ? "访客" : LocalAccountSession.CurrentDisplayName);
         }
     }
 }
