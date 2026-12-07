@@ -33,6 +33,23 @@ namespace WindowsFormsApplication2.本地账号
         private const int 迭代次数 = 10000;
         private const int 最多账号 = 16;
 
+        /// <summary>
+        /// P1-1a 保留名：内置访客不是 db 条目而是保留字符串 "guest"，"访客" 是它的显示名，
+        /// "admin" 会被管理员引导按名称找候选并提升，"system" 是迁移审计的 actor。
+        /// 允许注册这些名称会造成身份 / 审计混淆，其中 admin 还等于一条提权路径。
+        /// 校验只作用于「新建」，存量同名账号一律不改动（不删用户数据）。
+        /// </summary>
+        private static readonly string[] 保留名 = { "guest", "admin", "访客", "system" };
+
+        public static bool 是保留名(string 名称)
+        {
+            if (名称 == null) return false;
+            string s = 名称.Trim();
+            foreach (string r in 保留名)
+                if (string.Equals(s, r, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
         private readonly _Ini ini = new _Ini("Ttyping.ty");
         private readonly SqliteAccountStore db;
         private readonly List<LocalAccount> 列表 = new List<LocalAccount>();
@@ -147,12 +164,24 @@ namespace WindowsFormsApplication2.本地账号
             hash = Convert.ToBase64String(摘要);
         }
 
+        /// <summary>对外的新建入口：一律禁用保留名，登录窗口会直接显示异常提示。</summary>
         public LocalAccount 新建(string 名称, string 密码)
+        {
+            return 新建核心(名称, 密码, false);
+        }
+
+        /// <summary>
+        /// P1-1a：管理员引导要创建内置 admin，必须绕过保留名校验，
+        /// 否则 bootstrap 会被自己的规则拦死。仅本类内部可调用。
+        /// </summary>
+        private LocalAccount 新建核心(string 名称, string 密码, bool 允许保留名)
         {
             if (名称 == null) 名称 = "";
             名称 = 名称.Trim();
             if (名称.Length == 0) throw new ArgumentException("请输入账号名称。");
             if (名称.Length > 20) throw new ArgumentException("账号名称请不超过 20 个字。");
+            if (!允许保留名 && 是保留名(名称))
+                throw new ArgumentException("该名称是系统保留名（guest / admin / 访客 / system），请换一个。");
             if (名称.IndexOfAny(new char[] { '|', ',', '=', ';', '\r', '\n' }) >= 0)
                 throw new ArgumentException("账号名称不能包含 | , = ; 和换行。");
             if (string.IsNullOrEmpty(密码) || 密码.Length < 4) throw new ArgumentException("密码至少 4 位。");
@@ -215,7 +244,8 @@ namespace WindowsFormsApplication2.本地账号
                     return;
                 }
 
-                LocalAccount 新 = 新建("admin", "admin");
+                // 内置 admin 是引导自己创建的，走内部通道绕过保留名校验。
+                LocalAccount 新 = 新建核心("admin", "admin", true);
                 db.设为初始管理员(新.Id);
                 新.Role = Roles.Admin;
                 新.MustChangePassword = true;

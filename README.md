@@ -41,9 +41,9 @@ v0.94.18
 - **UTC 口径**：存 `finished_at_utc` + `tz_offset_minutes`，`stat_date` 由 UTC 加偏移还原为客户端本地日历日，跨零点按完成时刻归属。
 - **outbox 预留**：`sync_state / remote_id / retry_count / synced_at_utc` 现在就建列，P0 不实现同步，将来服务端按 `client_id` 去重。
 
-当前完成 **P0a + P0b**：P0a 提供本地账号与 Core 骨架；P0b 引入 SQLite、建 `practice` 单表，并在 `FormType.cs` 结算块里加**一处** `Append` 快照调用 —— 位置选在本段 13 列成绩行刚写完、累计平均行（用 `Glob.Per_*` 算）追加之前，也赶在自动发文模式调 `F3()` 重置全局状态之前。本段数值直接读成绩表末行，**不能取 `Glob.Per_*`**（那是累计平均）。**P0b 零 UI**，历史成绩窗口与删除确认框留到 P1。
+当前完成 **P0a + P0b + P0.5**，进入 **P1**：P0a 提供本地账号与 Core 骨架；P0b 引入 SQLite、建 `practice` 单表，并在 `FormType.cs` 结算块里加**一处** `Append` 快照调用 —— 位置选在本段 13 列成绩行刚写完、累计平均行（用 `Glob.Per_*` 算）追加之前，也赶在自动发文模式调 `F3()` 重置全局状态之前。本段数值直接读成绩表末行，**不能取 `Glob.Per_*`**（那是累计平均）。**P0b 零 UI**，历史成绩窗口与删除确认框留到 P1。
 
-### P0.5 用户权限体系（进行中，先于 P1）
+### P0.5 用户权限体系（已完成，先于 P1）
 
 三角色 `guest` / `user` / `admin`，无「只读观察者」。`guest` 可查看 `guest` 段、可自建账号；**成绩不可变**（不提供任何改数值的入口，纠错 = 软删该段后重打）；**不做 Purge 物理抹除**，`delete_state=2` 的行永久保留、只由 `Query` 过滤。权限判定放 `Practice.Core/AccessPolicy.cs`（纯逻辑、零平台类型），`IPracticeStore` 继续不认识「登录」；查询条件由策略生成，UI 不自己拼。本地权限只是自律边界，防不住直接改 ini / db 文件。
 
@@ -54,6 +54,10 @@ v0.94.18
 权限收口（第 5 步）：登录窗口的账号栏改为**可选择 + 可手动输入**，下拉列表只列当前主体按 `AccessPolicy` 有权 `Read` 的账号名（访客为空、普通用户只有自己、管理员全部），不再为「认证前账号选择器」显式豁免列出全部账号；列表里没有的账号直接输入名称 + 密码即可登录 —— 这一步是**认证**而非授权，只暴露名称字符串，不把 salt / hash / role 交给 UI，名称必须精确匹配。成绩写入点不插策略检查（`Create` 恒放行，且 `IPracticeStore` 没有 `Update` 方法，「成绩 U 禁止」天然成立）；将来 P1 的历史成绩窗口一律通过 `练习成绩/PracticeQueryPolicy.生成()` 取查询条件，由 `AccessPolicy.ScopeOf()` 决定可见范围，UI 不自己拼 `account_id`。`PracticeQuery` 现在带 `Offset` 分页与 `IncludeDeleted`（默认仍只看 `delete_state<2`，置 true 才连已软删行一起返回），避免 P1 再改接口签名。
 
 审计全量接入（第 6 步）：`audit_log` append-only、只 INSERT，底层写入自带 `try/catch` 静默隔离（审计失败绝不阻断登录或跟打）。事件清单 = 已有的 `account_migrate` / `admin_bootstrap` / `account_create` / `account_delete(_denied)` / `password_change(_rejected)`，加上新增的三类会话事件 `account_login` / `account_switch` / `account_logout`，以及两类 `result=denied` 失败留痕 `login_failed` / `account_delete_password_failed`。**actor 必须是切换前的身份快照**：登录由 guest 发起（actor=guest、target=新账号）、切换由旧账号发起、登出由被登出账号发起；启动静默恢复**不记审计**，避免 append-only 表被每次启动刷屏。审计绝不记录密码明文、哈希或成绩原文；「成绩软删 / 恢复 / 导出」「角色变更」「审计查看 UI」留到 P1（当前没有对应界面）。
+
+### P1-1 历史成绩窗口（进行中）
+
+**P1-1a 身份消歧（保留名 + 显示 ID）**：内置访客不是 db 条目而是保留字符串 `guest`，若允许注册同名账号，`account_display_name` 与审计 detail「会话：访客 → guest」会分不清两者；更关键的是 `管理员引导()` 在 0 个 admin 时按 `a.Name == "admin"` 找候选并提升，允许新建同名 `admin` 等于开了一条提权路径。因此 `LocalAccountStore.新建()` 禁用保留名 `guest / admin / 访客 / system`（忽略大小写），**校验只作用于新建，存量同名账号一律不改动、不删用户数据**；管理员引导走内部 `新建核心(..., 允许保留名=true)`，否则 bootstrap 会被自己的规则拦死。身份显示上，菜单「当前」直接带完整 `account_id`（访客标注「内置访客 guest」），登录窗口账号栏旁显示解析到账号的 ID 前缀；P1-1b 的历史成绩窗口会加完整 `account_id` 列来区分同名账号产生的段。
 
 表结构要点：39 列，`client_id UNIQUE`；速度 / 击键 / 码长等派生值与字数 / 键数 / 用时等原始量双存，口径变化后可用 SQL 重算；`stat_date` 按完成时刻的 UTC 加偏移还原的本地日历日归属；`raw_goal` 存成绩全文（可能含 QQ 号 / 群名），`detail_json` 另存本段 13 列原始文本 —— 因为原程序只在生成发文文本时才刷新 `Glob.theLastGoal`，它不一定属于本段，原始行才是必定新鲜、可回溯的屏幕证据。
 

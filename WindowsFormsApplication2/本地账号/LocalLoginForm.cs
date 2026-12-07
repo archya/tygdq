@@ -20,6 +20,7 @@ namespace WindowsFormsApplication2.本地账号
         private readonly Button btnLogin = new Button();
         private readonly Button btnDelete = new Button();
         private readonly Label lblHint = new Label();
+        private readonly Label lblId = new Label();
 
         public LocalAccount SelectedAccount { get; private set; }
         public bool Guest { get; private set; }
@@ -36,6 +37,13 @@ namespace WindowsFormsApplication2.本地账号
             this.Font = new Font("微软雅黑", 9F);
 
             Label l1 = new Label { Text = "账号（可选择或直接输入名称）", Location = new Point(16, 14), AutoSize = true };
+            // P1-1a：同名账号（例如名字也叫 guest）靠 account_id 区分，名称本身不够。
+            lblId.Location = new Point(168, 14);
+            lblId.Size = new Size(156, 18);
+            lblId.TextAlign = ContentAlignment.MiddleRight;
+            lblId.AutoEllipsis = true;
+            lblId.Font = new Font("微软雅黑", 7.5F);
+            lblId.ForeColor = SystemColors.GrayText;
             cboAccounts.Location = new Point(16, 34);
             cboAccounts.Size = new Size(308, 24);
             cboAccounts.DropDownStyle = ComboBoxStyle.DropDown;
@@ -70,7 +78,7 @@ namespace WindowsFormsApplication2.本地账号
                 this.Close();
             };
 
-            Label l3 = new Label { Text = "新建本地账号", Location = new Point(16, 160), AutoSize = true };
+            Label l3 = new Label { Text = "新建本地账号（禁用保留名 guest / admin / 访客 / system）", Location = new Point(16, 160), AutoSize = true };
             Label l4 = new Label { Text = "名称", Location = new Point(16, 186), AutoSize = true };
             txtNewName.Location = new Point(70, 183);
             txtNewName.Size = new Size(254, 24);
@@ -93,7 +101,7 @@ namespace WindowsFormsApplication2.本地账号
             lblHint.ForeColor = SystemColors.GrayText;
 
             this.Controls.AddRange(new Control[] {
-                l1, cboAccounts, l2, txtPassword, btnLogin, btnGuest, btnDelete, btnCancel,
+                l1, lblId, cboAccounts, l2, txtPassword, btnLogin, btnGuest, btnDelete, btnCancel,
                 l3, l4, txtNewName, l5, txtNewPassword, l6, txtNewPassword2, btnCreate, lblHint
             });
             this.AcceptButton = btnLogin;
@@ -158,6 +166,11 @@ namespace WindowsFormsApplication2.本地账号
             LocalAccount a = 解析账号();
             LocalAccountStore store = LocalAccountSession.Store;
             btnDelete.Enabled = a != null && store != null && !store.是最后一个管理员(a);
+            // P1-1a：显示解析到的账号 ID 前缀。内置访客不是 db 条目，
+            // 手动输入 "guest" 时若存在同名账号，这里会显示它的 GUID 前缀，一眼可区分。
+            lblId.Text = a == null
+                ? "账号 ID：—（未匹配）"
+                : "账号 ID：" + a.Id.Substring(0, Math.Min(8, a.Id.Length)) + "…";
         }
 
         private void 登录点击(object sender, EventArgs e)

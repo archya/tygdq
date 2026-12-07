@@ -6004,7 +6004,11 @@ namespace WindowsFormsApplication2
 
             账号菜单.DropDownOpening += delegate(object s, EventArgs e)
             {
-                当前.Text = "当前：" + LocalAccountSession.CurrentDisplayName;
+                // P1-1a：带完整 account_id，避免「名为 guest 的账号」与内置访客在菜单里混淆。
+                string id = LocalAccountSession.CurrentAccountId;
+                当前.Text = "当前：" + LocalAccountSession.CurrentDisplayName
+                    + (LocalAccountSession.IsGuest ? " [内置访客 guest]" : " [账号 " + id + "]");
+                当前.ToolTipText = "account_id：" + id;
                 登出项.Enabled = !LocalAccountSession.IsGuest;
             };
 
