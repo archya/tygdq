@@ -1,0 +1,277 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Data.SQLite;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+
+namespace WindowsFormsApplication2.本地账号
+{
+    /// <summary>
+    /// 账号与审计的 SQLite 存储。P0.5 第 2 步：Ttyping.db 由 1 张表变 3 张表
+    /// （practice 零改动 + local_account + audit_log）。
+    /// ini [本地账号] 退为只读兼容：只保留设备标识、上次账号与一次性迁移来源。
+    /// 全项目只有这里持有账号表 / 审计表的建表 SQL 与参数化语句。
+    /// </summary>
+    public sealed class SqliteAccountStore
+    {
+        private const string 建账号表 = @"
+CREATE TABLE IF NOT EXISTS local_account (
+  account_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  salt TEXT NOT NULL DEFAULT '',
+  hash TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'user',
+  must_change_password INTEGER NOT NULL DEFAULT 0,
+  created_at_utc TEXT NOT NULL,
+  updated_at_utc TEXT,
+  device_id TEXT
+)";
+
+        private const string 建审计表 = @"
+CREATE TABLE IF NOT EXISTS audit_log (
+  event_id TEXT NOT NULL UNIQUE,
+  occurred_at_utc TEXT NOT NULL,
+  actor_account_id TEXT NOT NULL,
+  actor_display_name TEXT,
+  action TEXT NOT NULL,
+  target_type TEXT,
+  target_id TEXT,
+  detail TEXT,
+  result TEXT NOT NULL DEFAULT 'ok',
+  device_id TEXT,
+  app_version TEXT,
+  sync_state INTEGER NOT NULL DEFAULT 0
+)";
+
+        private const string 插入账号Sql = @"
+INSERT OR IGNORE INTO local_account
+  (account_id, name, salt, hash, role, must_change_password, created_at_utc, device_id)
+VALUES
+  (@account_id, @name, @salt, @hash, @role, @must_change_password, @created_at_utc, @device_id)";
+
+        private const string 插入审计Sql = @"
+INSERT INTO audit_log
+  (event_id, occurred_at_utc, actor_account_id, actor_display_name,
+   action, target_type, target_id, detail, result, device_id, app_version, sync_state)
+VALUES
+  (@event_id, @occurred_at_utc, @actor_account_id, @actor_display_name,
+   @action, @target_type, @target_id, @detail, @result, @device_id, @app_version, 0)";
+
+        private readonly string 连接串;
+        private readonly _Ini ini;
+        private readonly object 初始化锁 = new object();
+        private string 设备标识 = "";
+        private bool 已初始化;
+
+        public SqliteAccountStore(_Ini ini)
+            : this(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Ttyping.db"), ini)
+        {
+        }
+
+        public SqliteAccountStore(string dbPath, _Ini ini)
+        {
+            this.ini = ini;
+            连接串 = "Data Source=" + dbPath + ";";
+        }
+
+        public static string Utc(DateTime t)
+        {
+            return t.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture);
+        }
+
+        private SQLiteConnection 打开()
+        {
+            SQLiteConnection c = new SQLiteConnection(连接串);
+            c.Open();
+            执行(c, "PRAGMA busy_timeout=3000;");
+            return c;
+        }
+
+        private static void 执行(SQLiteConnection c, string sql)
+        {
+            using (SQLiteCommand cmd = new SQLiteCommand(sql, c)) cmd.ExecuteNonQuery();
+        }
+
+        private static void 加参(SQLiteCommand cmd, string 名, object 值)
+        {
+            cmd.Parameters.AddWithValue(名, 值 == null ? (object)DBNull.Value : 值);
+        }
+
+        private static object 取标量(SQLiteConnection c, string sql)
+        {
+            using (SQLiteCommand cmd = new SQLiteCommand(sql, c)) return cmd.ExecuteScalar();
+        }
+
+        private static string 取串(SQLiteDataReader rd, string 列)
+        {
+            object v = rd[列];
+            return v == null || v == DBNull.Value ? null : Convert.ToString(v);
+        }
+
+        private static int 取整(SQLiteDataReader rd, string 列)
+        {
+            object v = rd[列];
+            if (v == null || v == DBNull.Value) return 0;
+            int i;
+            return int.TryParse(Convert.ToString(v), NumberStyles.Integer, CultureInfo.InvariantCulture, out i) ? i : 0;
+        }
+
+        /// <summary>
+        /// 建两张表并做一次性 ini → db 迁移。用 PRAGMA user_version 做幂等标记：
+        /// 哪怕用户把账号全删光、表变空，下次启动也不会把 ini 里的旧账号又搬回来。
+        /// 迁移来源必须用 _Ini 读（Win32 API 负责 Ttyping.ty 的本地编码），不能用外部工具。
+        /// </summary>
+        public void 确保并迁移(string deviceId)
+        {
+            if (已初始化) return;
+            lock (初始化锁)
+            {
+                if (已初始化) return;
+                设备标识 = deviceId ?? "";
+                using (SQLiteConnection c = 打开())
+                {
+                    执行(c, "PRAGMA journal_mode=WAL;");
+                    执行(c, 建账号表);
+                    执行(c, "CREATE INDEX IF NOT EXISTS idx_local_account_role ON local_account(role)");
+                    执行(c, 建审计表);
+                    执行(c, "CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_log(occurred_at_utc)");
+                    执行(c, "CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_log(actor_account_id)");
+
+                    int 版本 = Convert.ToInt32(取标量(c, "PRAGMA user_version"));
+                    if (版本 == 0)
+                    {
+                        int 条数 = 迁移(c);
+                        执行(c, "PRAGMA user_version=1");
+                        try
+                        {
+                            写审计(c, "account_migrate", "system", "system",
+                                "local_account", "*", "从 ini 迁移账号 " + 条数 + " 个", "ok");
+                        }
+                        catch { }
+                    }
+                }
+                已初始化 = true;
+            }
+        }
+
+        private int 迁移(SQLiteConnection c)
+        {
+            string 串 = ini == null ? "" : ini.IniReadValue("本地账号", "账号列表", "");
+            if (string.IsNullOrEmpty(串)) return 0;
+            string now = Utc(DateTime.UtcNow);
+            int n = 0;
+            foreach (string 条 in 串.Split(','))
+            {
+                if (string.IsNullOrEmpty(条)) continue;
+                string[] p = 条.Split('|');
+                if (p.Length != 4) continue;
+                using (SQLiteCommand cmd = new SQLiteCommand(插入账号Sql, c))
+                {
+                    加参(cmd, "@account_id", p[1]);
+                    加参(cmd, "@name", p[0]);
+                    加参(cmd, "@salt", p[2]);
+                    加参(cmd, "@hash", p[3]);
+                    加参(cmd, "@role", "user");
+                    加参(cmd, "@must_change_password", 0);
+                    加参(cmd, "@created_at_utc", now);
+                    加参(cmd, "@device_id", 设备标识);
+                    n += cmd.ExecuteNonQuery();
+                }
+            }
+            return n;
+        }
+
+        public List<LocalAccount> 读全部()
+        {
+            List<LocalAccount> r = new List<LocalAccount>();
+            using (SQLiteConnection c = 打开())
+            using (SQLiteCommand cmd = new SQLiteCommand(
+                "SELECT account_id, name, salt, hash, role, must_change_password " +
+                "FROM local_account ORDER BY created_at_utc, name", c))
+            using (SQLiteDataReader rd = cmd.ExecuteReader())
+            {
+                while (rd.Read())
+                {
+                    r.Add(new LocalAccount
+                    {
+                        Id = 取串(rd, "account_id"),
+                        Name = 取串(rd, "name"),
+                        Salt = 取串(rd, "salt"),
+                        Hash = 取串(rd, "hash"),
+                        Role = 取串(rd, "role"),
+                        MustChangePassword = 取整(rd, "must_change_password") != 0
+                    });
+                }
+            }
+            return r;
+        }
+
+        public void 插入(LocalAccount a)
+        {
+            using (SQLiteConnection c = 打开())
+            using (SQLiteCommand cmd = new SQLiteCommand(插入账号Sql, c))
+            {
+                加参(cmd, "@account_id", a.Id);
+                加参(cmd, "@name", a.Name);
+                加参(cmd, "@salt", a.Salt);
+                加参(cmd, "@hash", a.Hash);
+                加参(cmd, "@role", string.IsNullOrEmpty(a.Role) ? "user" : a.Role);
+                加参(cmd, "@must_change_password", a.MustChangePassword ? 1 : 0);
+                加参(cmd, "@created_at_utc", Utc(DateTime.UtcNow));
+                加参(cmd, "@device_id", 设备标识);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        public void 删除(string accountId)
+        {
+            using (SQLiteConnection c = 打开())
+            using (SQLiteCommand cmd = new SQLiteCommand(
+                "DELETE FROM local_account WHERE account_id=@id", c))
+            {
+                加参(cmd, "@id", accountId);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        public int 管理员数量()
+        {
+            using (SQLiteConnection c = 打开())
+                return Convert.ToInt32(取标量(c, "SELECT COUNT(*) FROM local_account WHERE role='admin'"));
+        }
+
+        /// <summary>审计 append-only：只 INSERT，不提供任何 UPDATE / DELETE 接口。</summary>
+        public void 写审计(string action, string actorId, string actorName,
+            string targetType, string targetId, string detail, string result)
+        {
+            // 审计失败绝不阻断账号操作或跟打主流程。
+            try
+            {
+                using (SQLiteConnection c = 打开())
+                    写审计(c, action, actorId, actorName, targetType, targetId, detail, result);
+            }
+            catch { }
+        }
+
+        private void 写审计(SQLiteConnection c, string action, string actorId, string actorName,
+            string targetType, string targetId, string detail, string result)
+        {
+            using (SQLiteCommand cmd = new SQLiteCommand(插入审计Sql, c))
+            {
+                加参(cmd, "@event_id", Guid.NewGuid().ToString("N"));
+                加参(cmd, "@occurred_at_utc", Utc(DateTime.UtcNow));
+                加参(cmd, "@actor_account_id", string.IsNullOrEmpty(actorId) ? "guest" : actorId);
+                加参(cmd, "@actor_display_name", actorName);
+                加参(cmd, "@action", action);
+                加参(cmd, "@target_type", targetType);
+                加参(cmd, "@target_id", targetId);
+                加参(cmd, "@detail", detail);
+                加参(cmd, "@result", result);
+                加参(cmd, "@device_id", 设备标识);
+                加参(cmd, "@app_version", Assembly.GetExecutingAssembly().GetName().Version.ToString());
+                cmd.ExecuteNonQuery();
+            }
+        }
+    }
+}

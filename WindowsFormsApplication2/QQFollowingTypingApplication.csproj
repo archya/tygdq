@@ -203,7 +203,11 @@
     <Compile Include="..\Practice.Core\IPracticeStore.cs">
       <Link>Core\IPracticeStore.cs</Link>
     </Compile>
+    <Compile Include="..\Practice.Core\AccessPolicy.cs">
+      <Link>Core\AccessPolicy.cs</Link>
+    </Compile>
     <Compile Include="本地账号\LocalAccountStore.cs" />
+    <Compile Include="本地账号\SqliteAccountStore.cs" />
     <Compile Include="本地账号\LocalAccountSession.cs" />
     <Compile Include="本地账号\LocalLoginForm.cs">
       <SubType>Form</SubType>

@@ -43,6 +43,14 @@ v0.94.18
 
 当前完成 **P0a + P0b**：P0a 提供本地账号与 Core 骨架；P0b 引入 SQLite、建 `practice` 单表，并在 `FormType.cs` 结算块里加**一处** `Append` 快照调用 —— 位置选在本段 13 列成绩行刚写完、累计平均行（用 `Glob.Per_*` 算）追加之前，也赶在自动发文模式调 `F3()` 重置全局状态之前。本段数值直接读成绩表末行，**不能取 `Glob.Per_*`**（那是累计平均）。**P0b 零 UI**，历史成绩窗口与删除确认框留到 P1。
 
+### P0.5 用户权限体系（进行中，先于 P1）
+
+三角色 `guest` / `user` / `admin`，无「只读观察者」。`guest` 可查看 `guest` 段、可自建账号；**成绩不可变**（不提供任何改数值的入口，纠错 = 软删该段后重打）；**不做 Purge 物理抹除**，`delete_state=2` 的行永久保留、只由 `Query` 过滤。权限判定放 `Practice.Core/AccessPolicy.cs`（纯逻辑、零平台类型），`IPracticeStore` 继续不认识「登录」；查询条件由策略生成，UI 不自己拼。本地权限只是自律边界，防不住直接改 ini / db 文件。
+
+为此 db 由 1 张表变 3 张表：`practice`（39 列，零改动）、`local_account`（账号 / 角色 / `must_change_password`）、`audit_log`（append-only，只 INSERT，不记密码与成绩原文）。`ini [本地账号]` 退为**只读兼容**，仅保留设备标识、上次账号与一次性迁移来源；迁移在程序启动时自动执行，复用 `_Ini` 读 `Ttyping.ty`（Win32 API 负责本地编码），salt / hash 原样搬、密码不变、角色默认 `user`，用 `PRAGMA user_version` 标记只做一次 —— 即使账号被删光也不会把旧 ini 账号搬回来。**不删除 ini 里的旧条目**，以便运行目录中并存的历史备份 exe 仍能读到账号；但 P0.5 之后账号以 db 为准，旧 exe 的账号改动不再生效。
+
+管理员引导只在首次或迁移后触发：无任何 `admin` 权限用户时，若已有名为 `admin` 但无权限的账号就提升它，否则创建初始密码为用户名 `admin` 的账号并强制立刻改密；新密码若仍是初始密码则继续弹设密框（校验用原 salt 重算，不能比两个 hash 字符串）。UI 层禁止删除 / 降权最后一个 admin，所以不会出现「删了又自动冒出来」。审计日志在 P1 之前全量接入。
+
 表结构要点：39 列，`client_id UNIQUE`；速度 / 击键 / 码长等派生值与字数 / 键数 / 用时等原始量双存，口径变化后可用 SQL 重算；`stat_date` 按完成时刻的 UTC 加偏移还原的本地日历日归属；`raw_goal` 存成绩全文（可能含 QQ 号 / 群名），`detail_json` 另存本段 13 列原始文本 —— 因为原程序只在生成发文文本时才刷新 `Glob.theLastGoal`，它不一定属于本段，原始行才是必定新鲜、可回溯的屏幕证据。
 
 删除确认采用**两阶段软删除**：`delete_state` 0 正常 / 1 待确认 / 2 已逻辑删除，另有 `delete_requested_at_utc / delete_confirmed_at_utc / delete_operator / delete_reason`。`IPracticeStore` 预留 `RequestDelete / ConfirmDelete / CancelDelete`（纯字符串，Core 零平台类型）；`Query` 只返回 `< 2`，不做物理 DELETE，可按 `client_id` 恢复。将来做同步时 `delete_state=2` 应发 tombstone 而非成绩正文，否则远端会把已删记录同步回来。软删除不抹除明文：要真正抹掉需物理 DELETE + VACUUM，与「可恢复」二选一。
