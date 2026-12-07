@@ -241,6 +241,52 @@ VALUES
                 return Convert.ToInt32(取标量(c, "SELECT COUNT(*) FROM local_account WHERE role='admin'"));
         }
 
+        /// <summary>bootstrap 提升分支：只改角色，不动密码、不动 must_change_password。</summary>
+        public void 提升为管理员(string accountId)
+        {
+            using (SQLiteConnection c = 打开())
+            using (SQLiteCommand cmd = new SQLiteCommand(
+                "UPDATE local_account SET role='admin', updated_at_utc=@t WHERE account_id=@id", c))
+            {
+                加参(cmd, "@id", accountId);
+                加参(cmd, "@t", Utc(DateTime.UtcNow));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        /// <summary>
+        /// bootstrap 创建分支：新建() 已插入 role=user 的条目，这里把它改成
+        /// 待强制改密的初始管理员。密码仍是初始密码「admin」的哈希，供撞库校验使用。
+        /// </summary>
+        public void 设为初始管理员(string accountId)
+        {
+            using (SQLiteConnection c = 打开())
+            using (SQLiteCommand cmd = new SQLiteCommand(
+                "UPDATE local_account SET role='admin', must_change_password=1, updated_at_utc=@t " +
+                "WHERE account_id=@id", c))
+            {
+                加参(cmd, "@id", accountId);
+                加参(cmd, "@t", Utc(DateTime.UtcNow));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        /// <summary>强制改密：换新 salt / hash 并清标记。不提供改回初始密码的旁路。</summary>
+        public void 改密(string accountId, string salt, string hash)
+        {
+            using (SQLiteConnection c = 打开())
+            using (SQLiteCommand cmd = new SQLiteCommand(
+                "UPDATE local_account SET salt=@salt, hash=@hash, must_change_password=0, " +
+                "updated_at_utc=@t WHERE account_id=@id", c))
+            {
+                加参(cmd, "@id", accountId);
+                加参(cmd, "@salt", salt);
+                加参(cmd, "@hash", hash);
+                加参(cmd, "@t", Utc(DateTime.UtcNow));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
         /// <summary>审计 append-only：只 INSERT，不提供任何 UPDATE / DELETE 接口。</summary>
         public void 写审计(string action, string actorId, string actorName,
             string targetType, string targetId, string detail, string result)

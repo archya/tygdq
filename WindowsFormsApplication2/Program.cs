@@ -60,6 +60,8 @@ namespace WindowsFormsApplication2
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            // 启动弹框的唯一例外：仅当 bootstrap 刚创建初始管理员时弹一次强制设密框。
+            WindowsFormsApplication2.本地账号.LocalAccountSession.执行启动设密();
             Application.Run(new Form1());
         }
 

@@ -208,6 +208,7 @@
     </Compile>
     <Compile Include="本地账号\LocalAccountStore.cs" />
     <Compile Include="本地账号\SqliteAccountStore.cs" />
+    <Compile Include="本地账号\SetPasswordForm.cs" />
     <Compile Include="本地账号\LocalAccountSession.cs" />
     <Compile Include="本地账号\LocalLoginForm.cs">
       <SubType>Form</SubType>

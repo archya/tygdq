@@ -84,7 +84,7 @@ namespace WindowsFormsApplication2.本地账号
             Button btnCreate = new Button { Text = "创建并登录", Location = new Point(166, 268), Size = new Size(158, 28) };
             btnCreate.Click += 新建点击;
 
-            lblHint.Text = "账号与加盐密码哈希只存在本机 Ttyping.ty，用于区分练习成绩；不是安全边界，不要复用重要密码。";
+            lblHint.Text = "账号与加盐密码哈希只存在本机 Ttyping.db，用于区分练习成绩；不是安全边界，不要复用重要密码。";
             lblHint.Location = new Point(16, 302);
             lblHint.Size = new Size(310, 22);
             lblHint.Font = new Font("微软雅黑", 7.5F);
@@ -96,6 +96,7 @@ namespace WindowsFormsApplication2.本地账号
             });
             this.AcceptButton = btnLogin;
             this.CancelButton = btnCancel;
+            cboAccounts.SelectedIndexChanged += delegate(object s, EventArgs e) { 更新删除按钮(); };
 
             载入账号();
         }
@@ -120,7 +121,18 @@ namespace WindowsFormsApplication2.本地账号
                 }
             }
             btnLogin.Enabled = cboAccounts.Items.Count > 0;
-            btnDelete.Enabled = cboAccounts.Items.Count > 0;
+            更新删除按钮();
+        }
+
+        /// <summary>
+        /// 09:09 定稿：UI 层禁止删除最后一个管理员（store 里还有 AccessPolicy 兜底）。
+        /// 提升分支刚把现有 admin 提为管理员时，它就是唯一的管理员，删除按钮会自动禁用。
+        /// </summary>
+        private void 更新删除按钮()
+        {
+            LocalAccount a = cboAccounts.SelectedItem as LocalAccount;
+            LocalAccountStore store = LocalAccountSession.Store;
+            btnDelete.Enabled = a != null && (store == null || !store.是最后一个管理员(a));
         }
 
         private void 登录点击(object sender, EventArgs e)

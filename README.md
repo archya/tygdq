@@ -49,13 +49,13 @@ v0.94.18
 
 为此 db 由 1 张表变 3 张表：`practice`（39 列，零改动）、`local_account`（账号 / 角色 / `must_change_password`）、`audit_log`（append-only，只 INSERT，不记密码与成绩原文）。`ini [本地账号]` 退为**只读兼容**，仅保留设备标识、上次账号与一次性迁移来源；迁移在程序启动时自动执行，复用 `_Ini` 读 `Ttyping.ty`（Win32 API 负责本地编码），salt / hash 原样搬、密码不变、角色默认 `user`，用 `PRAGMA user_version` 标记只做一次 —— 即使账号被删光也不会把旧 ini 账号搬回来。**不删除 ini 里的旧条目**，以便运行目录中并存的历史备份 exe 仍能读到账号；但 P0.5 之后账号以 db 为准，旧 exe 的账号改动不再生效。
 
-管理员引导只在首次或迁移后触发：无任何 `admin` 权限用户时，若已有名为 `admin` 但无权限的账号就提升它，否则创建初始密码为用户名 `admin` 的账号并强制立刻改密；新密码若仍是初始密码则继续弹设密框（校验用原 salt 重算，不能比两个 hash 字符串）。UI 层禁止删除 / 降权最后一个 admin，所以不会出现「删了又自动冒出来」。审计日志在 P1 之前全量接入。
+管理员引导只在首次或迁移后触发：无任何 `admin` 权限用户时，若已有名为 `admin` 但无权限的账号就提升它（**保留原密码、不弹设密框**），否则创建初始密码为用户名 `admin` 的账号并**立刻弹出一次强制设密框**。新密码若仍是初始密码则继续弹（撞库判定用原 salt 重算明文，不能比两个 hash 字符串，因为改密会换新 salt）。设密框不可取消、不可关闭；强杀进程后 `must_change_password` 仍在 db 里，下次启动继续弹。这是启动不弹框原则的唯一例外，且只发生一次。UI 层禁用最后一个 admin 的删除按钮，store 里再用 `AccessPolicy` 兜底拦一次，所以不会出现「删了又自动冒出来」。审计日志在 P1 之前全量接入。
 
 表结构要点：39 列，`client_id UNIQUE`；速度 / 击键 / 码长等派生值与字数 / 键数 / 用时等原始量双存，口径变化后可用 SQL 重算；`stat_date` 按完成时刻的 UTC 加偏移还原的本地日历日归属；`raw_goal` 存成绩全文（可能含 QQ 号 / 群名），`detail_json` 另存本段 13 列原始文本 —— 因为原程序只在生成发文文本时才刷新 `Glob.theLastGoal`，它不一定属于本段，原始行才是必定新鲜、可回溯的屏幕证据。
 
 删除确认采用**两阶段软删除**：`delete_state` 0 正常 / 1 待确认 / 2 已逻辑删除，另有 `delete_requested_at_utc / delete_confirmed_at_utc / delete_operator / delete_reason`。`IPracticeStore` 预留 `RequestDelete / ConfirmDelete / CancelDelete`（纯字符串，Core 零平台类型）；`Query` 只返回 `< 2`，不做物理 DELETE，可按 `client_id` 恢复。将来做同步时 `delete_state=2` 应发 tombstone 而非成绩正文，否则远端会把已删记录同步回来。软删除不抹除明文：要真正抹掉需物理 DELETE + VACUUM，与「可恢复」二选一。
 
-删账号只移除 `Ttyping.ty` 的账号条目与可能指向它的 `上次账号` 指针；若删的是当前登录账号，会话立即退回访客。**不级联删除成绩**：`practice.account_id` 是写入瞬间的 GUID 字符串快照，账号消失后历史行仍可查，同名新建账号会拿到新 GUID，不会继承旧成绩。
+删账号只移除 `Ttyping.db` 的 `local_account` 条目与 ini 里可能指向它的 `上次账号` 指针；若删的是当前登录账号，会话立即退回访客。**不级联删除成绩**：`practice.account_id` 是写入瞬间的 GUID 字符串快照，账号消失后历史行仍可查，同名新建账号会拿到新 GUID，不会继承旧成绩。
 
 注意：现有 `[记录]` / `[今日跟打]` 累计量仍是**全机合计**，不按账号拆分；SQLite 明细按 `account_id` 区分。启用前的历史累计无法回填为逐段明细。`Ttyping.db`（与 `-wal` / `-shm`）和 `Ttyping.ty` 一样是本地个人数据，可能含成绩全文里的 QQ 号 / 群名，不提交到仓库。数据库走 WAL + `busy_timeout=3000` + 每次写入一条短连接，同目录多个不同名 exe 并存也不会互相卡死。
 

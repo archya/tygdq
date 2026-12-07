@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text;
+using TypingPractice.Core;
 
 namespace WindowsFormsApplication2.本地账号
 {
@@ -21,7 +22,7 @@ namespace WindowsFormsApplication2.本地账号
     ///
     /// P0.5 第 2 步：账号本体迁到 Ttyping.db 的 local_account 表；
     /// ini [本地账号] 退为只读兼容，只留设备标识、上次账号与一次性迁移来源。
-    /// 对外接口保持不变，LocalLoginForm / LocalAccountSession 无需改动。
+    /// P0.5 第 4 步：新增管理员引导与初始密码强制改密，权限判定复用 Core 的 AccessPolicy。
     /// </summary>
     public sealed class LocalAccountStore
     {
@@ -38,6 +39,10 @@ namespace WindowsFormsApplication2.本地账号
 
         public string DeviceId { get; private set; }
         public IList<LocalAccount> Accounts { get { return 列表; } }
+
+        /// <summary>bootstrap 创建初始管理员后为 true，由会话在启动时弹设密框。</summary>
+        public bool NeedSetPassword { get; private set; }
+        public LocalAccount PendingAccount { get; private set; }
 
         public LocalAccountStore()
         {
@@ -93,6 +98,20 @@ namespace WindowsFormsApplication2.本地账号
             catch { return false; }
         }
 
+        /// <summary>
+        /// 唯一的 PBKDF2 凭据生成入口：新建账号与强制改密共用，
+        /// 保证「撞初始密码」判定用的仍是同一套 salt / hash 口径。
+        /// </summary>
+        private static void 生成凭据(string 密码, out string salt, out string hash)
+        {
+            byte[] 盐 = new byte[16];
+            using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider()) rng.GetBytes(盐);
+            byte[] 摘要;
+            using (Rfc2898DeriveBytes k = new Rfc2898DeriveBytes(密码, 盐, 迭代次数)) 摘要 = k.GetBytes(20);
+            salt = Convert.ToBase64String(盐);
+            hash = Convert.ToBase64String(摘要);
+        }
+
         public LocalAccount 新建(string 名称, string 密码)
         {
             if (名称 == null) 名称 = "";
@@ -106,18 +125,16 @@ namespace WindowsFormsApplication2.本地账号
             foreach (LocalAccount a in 列表)
                 if (a.Name == 名称) throw new ArgumentException("该账号名称已存在。");
 
-            byte[] salt = new byte[16];
-            using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider()) rng.GetBytes(salt);
-            byte[] hash;
-            using (Rfc2898DeriveBytes k = new Rfc2898DeriveBytes(密码, salt, 迭代次数)) hash = k.GetBytes(20);
+            string salt, hash;
+            生成凭据(密码, out salt, out hash);
 
             LocalAccount 新 = new LocalAccount
             {
                 Name = 名称,
                 Id = Guid.NewGuid().ToString("N"),
-                Salt = Convert.ToBase64String(salt),
-                Hash = Convert.ToBase64String(hash),
-                Role = "user",
+                Salt = salt,
+                Hash = hash,
+                Role = Roles.User,
                 MustChangePassword = false
             };
             db.插入(新);
@@ -127,16 +144,123 @@ namespace WindowsFormsApplication2.本地账号
         }
 
         /// <summary>
+        /// 09:09 / 09:19 定稿的管理员引导状态机，每次启动、会话恢复之前执行。
+        ///   1) 已有带 must_change_password 的 admin（上次强杀设密框）→ 继续弹框，不重复建账号
+        ///   2) 无任何 admin 且存在名为 admin 的普通账号 → 提升它，保留原密码、不弹框
+        ///   3) 无任何 admin 且无该账号 → 创建 admin（初始密码 = 用户名），弹框强制设密
+        ///   4) 已有 admin → 什么都不做
+        /// 引导本身失败也不阻断启动；标记还在，下次启动会重试。
+        /// </summary>
+        public void 管理员引导()
+        {
+            NeedSetPassword = false;
+            PendingAccount = null;
+            try
+            {
+                foreach (LocalAccount a in 列表)
+                    if (a.Role == Roles.Admin && a.MustChangePassword)
+                    {
+                        PendingAccount = a;
+                        NeedSetPassword = true;
+                        return;
+                    }
+
+                if (db.管理员数量() > 0) return;
+
+                LocalAccount 候选 = null;
+                foreach (LocalAccount a in 列表)
+                    if (a.Name == "admin") { 候选 = a; break; }
+
+                if (候选 != null)
+                {
+                    db.提升为管理员(候选.Id);
+                    候选.Role = Roles.Admin;
+                    写审计("admin_bootstrap", "local_account", 候选.Id,
+                        "提升现有 admin 为管理员（保留原密码、不强制改密）", "ok");
+                    return;
+                }
+
+                LocalAccount 新 = 新建("admin", "admin");
+                db.设为初始管理员(新.Id);
+                新.Role = Roles.Admin;
+                新.MustChangePassword = true;
+                PendingAccount = 新;
+                NeedSetPassword = true;
+                写审计("admin_bootstrap", "local_account", 新.Id,
+                    "创建初始管理员 admin（初始密码与用户名相同，强制改密）", "ok");
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 强制改密。返回 false 表示新密码与初始密码相同，调用方必须继续弹设密框。
+        /// 撞库判定必须复用原 salt / hash 重算明文（校验），不能比较两个 hash 字符串：
+        /// 改密会换随机 salt，同一明文的两个哈希字节必然不同。
+        /// </summary>
+        public bool 设置初始密码(LocalAccount a, string 新密码)
+        {
+            if (a == null) throw new ArgumentException("账号不存在。");
+            if (string.IsNullOrEmpty(新密码) || 新密码.Length < 4)
+                throw new ArgumentException("密码至少 4 位。");
+
+            if (校验(a, 新密码))
+            {
+                写审计("password_change_rejected", "local_account", a.Id,
+                    "新密码与初始密码相同，已拒绝", "denied");
+                return false;
+            }
+
+            string salt, hash;
+            生成凭据(新密码, out salt, out hash);
+            db.改密(a.Id, salt, hash);
+            a.Salt = salt;
+            a.Hash = hash;
+            a.MustChangePassword = false;
+            写审计("password_change", "local_account", a.Id, "初始管理员完成强制改密", "ok");
+            return true;
+        }
+
+        public bool 是最后一个管理员(LocalAccount a)
+        {
+            if (a == null || a.Role != Roles.Admin) return false;
+            return db.管理员数量() <= 1;
+        }
+
+        /// <summary>把平台层会话翻译成 Core 的纯逻辑主体，供 AccessPolicy 兜底判定。</summary>
+        private Principal 当前主体(LocalAccount 已验证 = null)
+        {
+            // 登录窗口用密码框验证了目标账号，等价于 step-up 后以该账号身份操作：
+            // 保持 P0a 已验收的「访客也能凭本人密码删账号」不回归，同时仍受策略约束。
+            LocalAccount 当前 = 已验证 ?? 按Id查找(LocalAccountSession.CurrentAccountId);
+            if (当前 == null) return Principal.Guest();
+            return new Principal
+            {
+                AccountId = 当前.Id,
+                DisplayName = 当前.Name,
+                Role = string.IsNullOrEmpty(当前.Role) ? Roles.User : 当前.Role,
+                MustChangePassword = 当前.MustChangePassword
+            };
+        }
+
+        /// <summary>
         /// 删除本地账号：只移除 db 里的账号条目，不触碰成绩数据。
         /// 仍复用密码框校验 + 二次确认（二次确认在 LocalLoginForm）；
         /// 清掉可能指向已删账号的「上次账号」启动指针，避免留下幽灵账号。
-        /// 「不能删除最后一个 admin」由 AccessPolicy 与 UI 层拦，第 5 步接入策略。
+        /// 「不能删除最后一个 admin」由 AccessPolicy 策略兜底 + UI 层禁用双重拦截。
         /// </summary>
         public void 删除(LocalAccount a, string 密码)
         {
             if (a == null) throw new ArgumentException("请先选择要删除的账号。");
             if (!校验(a, 密码)) throw new ArgumentException("密码不正确，无法删除该账号。");
             if (!列表.Contains(a)) throw new ArgumentException("该账号不在本机账号列表中。");
+
+            Decision d = AccessPolicy.Check(当前主体(a), ResourceKind.Account, Operation.Delete,
+                a.Id, a.Role == Roles.Admin, 是最后一个管理员(a));
+            if (!d.Allowed)
+            {
+                写审计("account_delete_denied", "local_account", a.Id, d.Reason, "denied");
+                throw new ArgumentException(d.Reason);
+            }
 
             db.删除(a.Id);
             列表.Remove(a);
