@@ -307,19 +307,24 @@ INSERT INTO practice (
         }
 
         // 两阶段软删除：只改状态，不做物理 DELETE，Query 会自动过滤 delete_state=2 的行。
-        // P0b 只预留这三个方法；UI 二次确认随 P1 的历史成绩窗口一起做。
-        public void RequestDelete(string clientId, string operatorAccountId)
+        // P1-2：三个方法都检查影响行数 —— client_id 唯一，正常必为 1；
+        // 返回 0 说明状态已被别的会话改过（跨会话两阶段天然有竞态），抛异常让 UI 提示刷新，
+        // 避免「按钮点了却什么都没发生还以为成功了」。审计由调用方按 ok/denied 写。
+        public void RequestDelete(string clientId, string operatorAccountId, string reason)
         {
             确保表();
             using (SQLiteConnection c = 打开())
             using (SQLiteCommand cmd = new SQLiteCommand(
-                "UPDATE practice SET delete_state=1, delete_requested_at_utc=@t, delete_operator=@op " +
+                "UPDATE practice SET delete_state=1, delete_requested_at_utc=@t, " +
+                "delete_operator=@op, delete_reason=@reason " +
                 "WHERE client_id=@id AND delete_state=0", c))
             {
                 加参(cmd, "@t", Utc(DateTime.UtcNow));
                 加参(cmd, "@op", operatorAccountId);
+                加参(cmd, "@reason", reason);
                 加参(cmd, "@id", clientId);
-                cmd.ExecuteNonQuery();
+                if (cmd.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("该段状态已变化，请刷新后重试。");
             }
         }
 
@@ -333,7 +338,8 @@ INSERT INTO practice (
             {
                 加参(cmd, "@t", confirmedAtUtc);
                 加参(cmd, "@id", clientId);
-                cmd.ExecuteNonQuery();
+                if (cmd.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("该段状态已变化，请刷新后重试。");
             }
         }
 
@@ -342,11 +348,13 @@ INSERT INTO practice (
             确保表();
             using (SQLiteConnection c = 打开())
             using (SQLiteCommand cmd = new SQLiteCommand(
-                "UPDATE practice SET delete_state=0, delete_requested_at_utc=NULL, delete_operator=NULL " +
+                "UPDATE practice SET delete_state=0, delete_requested_at_utc=NULL, " +
+                "delete_operator=NULL, delete_reason=NULL, delete_confirmed_at_utc=NULL " +
                 "WHERE client_id=@id AND delete_state=1", c))
             {
                 加参(cmd, "@id", clientId);
-                cmd.ExecuteNonQuery();
+                if (cmd.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("该段状态已变化，请刷新后重试。");
             }
         }
     }

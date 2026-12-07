@@ -41,7 +41,7 @@ v0.94.18
 - **UTC 口径**：存 `finished_at_utc` + `tz_offset_minutes`，`stat_date` 由 UTC 加偏移还原为客户端本地日历日，跨零点按完成时刻归属。
 - **outbox 预留**：`sync_state / remote_id / retry_count / synced_at_utc` 现在就建列，P0 不实现同步，将来服务端按 `client_id` 去重。
 
-当前完成 **P0a + P0b + P0.5**，进入 **P1**：P0a 提供本地账号与 Core 骨架；P0b 引入 SQLite、建 `practice` 单表，并在 `FormType.cs` 结算块里加**一处** `Append` 快照调用 —— 位置选在本段 13 列成绩行刚写完、累计平均行（用 `Glob.Per_*` 算）追加之前，也赶在自动发文模式调 `F3()` 重置全局状态之前。本段数值直接读成绩表末行，**不能取 `Glob.Per_*`**（那是累计平均）。**P0b 零 UI**，历史成绩窗口与删除确认框留到 P1。
+当前完成 **P0a + P0b + P0.5**，进入 **P1**：P0a 提供本地账号与 Core 骨架；P0b 引入 SQLite、建 `practice` 单表，并在 `FormType.cs` 结算块里加**一处** `Append` 快照调用 —— 位置选在本段 13 列成绩行刚写完、累计平均行（用 `Glob.Per_*` 算）追加之前，也赶在自动发文模式调 `F3()` 重置全局状态之前。本段数值直接读成绩表末行，**不能取 `Glob.Per_*`**（那是累计平均）。**P0b 零 UI**，历史成绩窗口与删除确认框留到 P1（已在 P1-1 / P1-2 落地）。
 
 ### P0.5 用户权限体系（已完成，先于 P1）
 
@@ -53,17 +53,27 @@ v0.94.18
 
 权限收口（第 5 步）：登录窗口的账号栏改为**可选择 + 可手动输入**，下拉列表只列当前主体按 `AccessPolicy` 有权 `Read` 的账号名（访客为空、普通用户只有自己、管理员全部），不再为「认证前账号选择器」显式豁免列出全部账号；列表里没有的账号直接输入名称 + 密码即可登录 —— 这一步是**认证**而非授权，只暴露名称字符串，不把 salt / hash / role 交给 UI，名称必须精确匹配。成绩写入点不插策略检查（`Create` 恒放行，且 `IPracticeStore` 没有 `Update` 方法，「成绩 U 禁止」天然成立）；将来 P1 的历史成绩窗口一律通过 `练习成绩/PracticeQueryPolicy.生成()` 取查询条件，由 `AccessPolicy.ScopeOf()` 决定可见范围，UI 不自己拼 `account_id`。`PracticeQuery` 现在带 `Offset` 分页与 `IncludeDeleted`（默认仍只看 `delete_state<2`，置 true 才连已软删行一起返回），避免 P1 再改接口签名。
 
-审计全量接入（第 6 步）：`audit_log` append-only、只 INSERT，底层写入自带 `try/catch` 静默隔离（审计失败绝不阻断登录或跟打）。事件清单 = 已有的 `account_migrate` / `admin_bootstrap` / `account_create` / `account_delete(_denied)` / `password_change(_rejected)`，加上新增的三类会话事件 `account_login` / `account_switch` / `account_logout`，以及两类 `result=denied` 失败留痕 `login_failed` / `account_delete_password_failed`。**actor 必须是切换前的身份快照**：登录由 guest 发起（actor=guest、target=新账号）、切换由旧账号发起、登出由被登出账号发起；启动静默恢复**不记审计**，避免 append-only 表被每次启动刷屏。审计绝不记录密码明文、哈希或成绩原文；「成绩软删 / 恢复 / 导出」「角色变更」「审计查看 UI」留到 P1（当前没有对应界面）。
+审计全量接入（第 6 步）：`audit_log` append-only、只 INSERT，底层写入自带 `try/catch` 静默隔离（审计失败绝不阻断登录或跟打）。事件清单 = 已有的 `account_migrate` / `admin_bootstrap` / `account_create` / `account_delete(_denied)` / `password_change(_rejected)`，加上新增的三类会话事件 `account_login` / `account_switch` / `account_logout`，以及两类 `result=denied` 失败留痕 `login_failed` / `account_delete_password_failed`。**actor 必须是切换前的身份快照**：登录由 guest 发起（actor=guest、target=新账号）、切换由旧账号发起、登出由被登出账号发起；启动静默恢复**不记审计**，避免 append-only 表被每次启动刷屏。审计绝不记录密码明文、哈希或成绩原文；「成绩软删」已在 P1-2 接入（新增 `practice_delete_*` 四类事件），「恢复 / 导出」「角色变更」「审计查看 UI」仍留待后续 P1 步骤。
 
 ### P1-1 历史成绩窗口（1a / 1b 已交付）
 
 **P1-1a 身份消歧（保留名 + 显示 ID）**：内置访客不是 db 条目而是保留字符串 `guest`，若允许注册同名账号，`account_display_name` 与审计 detail「会话：访客 → guest」会分不清两者；更关键的是 `管理员引导()` 在 0 个 admin 时按 `a.Name == "admin"` 找候选并提升，允许新建同名 `admin` 等于开了一条提权路径。因此 `LocalAccountStore.新建()` 禁用保留名 `guest / admin / 访客 / system`（忽略大小写），**校验只作用于新建，存量同名账号一律不改动、不删用户数据**；管理员引导走内部 `新建核心(..., 允许保留名=true)`，否则 bootstrap 会被自己的规则拦死。身份显示上，菜单「当前」直接带完整 `account_id`（访客标注「内置访客 guest」），登录窗口账号栏旁显示解析到账号的 ID 前缀；P1-1b 的历史成绩窗口会加完整 `account_id` 列来区分同名账号产生的段。
 
-**P1-1b 只读历史成绩窗口（已交付）**：新增纯代码 `练习成绩/HistoryForm.cs`，沿用 `挂载本地账号菜单()` 的模式挂到 `TSMI1.DropDownItems`，不动 Designer；本步**不放删除按钮**（两阶段软删除确认框留 P1-2）。查询一律走 `PracticeQueryPolicy.生成()`：访客强制只看 `guest` 段、普通用户强制只看自己、管理员看全部，**不提供跨账号开关**，逐行再用 `AccessPolicy.Check(Read)` 兜一次。列表带完整 `account_id` 列与「内置访客段 / 具名账号段」标识列 —— 判定看 ID 不看显示名，这是同名账号混淆的最终落点。默认 `IncludeDeleted=false`，`Limit=500 + Offset` 做上一页 / 下一页；`delete_state=1` 仍会查出并标注「待确认删除」，`state=2` 需 `IncludeDeleted=true` 才可见。详情区展示 UTC 与按 `tz_offset_minutes` 还原的本地时间、`account_display_name` 快照（**不回查账号表**）、软删状态与 `client_id`；`raw_goal` 为空时明确标注「原文未刷新」，改展示 `detail_json` 里必定新鲜的 13 列屏幕成绩（列序沿用 `FormType.Designer.cs` 的 序 / 时间 / 段号 / 速度 / 击键 / 码长 / 回改 / 错字 / 键数 / 字数 / 打词 / 用时 / 群）。窗口全程只读，读取失败只在本窗口内提示，不影响跟打主流程。
+**P1-1b 只读历史成绩窗口（已交付）**：新增纯代码 `练习成绩/HistoryForm.cs`，沿用 `挂载本地账号菜单()` 的模式挂到 `TSMI1.DropDownItems`，不动 Designer；1b 阶段**不放删除按钮**，删除入口由 P1-2 在同一窗口补上。查询一律走 `PracticeQueryPolicy.生成()`：访客强制只看 `guest` 段、普通用户强制只看自己、管理员看全部，**不提供跨账号开关**，逐行再用 `AccessPolicy.Check(Read)` 兜一次。列表带完整 `account_id` 列与「内置访客段 / 具名账号段」标识列 —— 判定看 ID 不看显示名，这是同名账号混淆的最终落点。默认 `IncludeDeleted=false`，`Limit=500 + Offset` 做上一页 / 下一页；`delete_state=1` 仍会查出并标注「待确认删除」，`state=2` 需 `IncludeDeleted=true` 才可见。详情区展示 UTC 与按 `tz_offset_minutes` 还原的本地时间、`account_display_name` 快照（**不回查账号表**）、软删状态与 `client_id`；`raw_goal` 为空时明确标注「原文未刷新」，改展示 `detail_json` 里必定新鲜的 13 列屏幕成绩（列序沿用 `FormType.Designer.cs` 的 序 / 时间 / 段号 / 速度 / 击键 / 码长 / 回改 / 错字 / 键数 / 字数 / 打词 / 用时 / 群）。1b 阶段窗口全程只读，读取失败只在本窗口内提示，不影响跟打主流程。
 
 表结构要点：39 列，`client_id UNIQUE`；速度 / 击键 / 码长等派生值与字数 / 键数 / 用时等原始量双存，口径变化后可用 SQL 重算；`stat_date` 按完成时刻的 UTC 加偏移还原的本地日历日归属；`raw_goal` 存成绩全文（可能含 QQ 号 / 群名），`detail_json` 另存本段 13 列原始文本 —— 因为原程序只在生成发文文本时才刷新 `Glob.theLastGoal`，它不一定属于本段，原始行才是必定新鲜、可回溯的屏幕证据。
 
-删除确认采用**两阶段软删除**：`delete_state` 0 正常 / 1 待确认 / 2 已逻辑删除，另有 `delete_requested_at_utc / delete_confirmed_at_utc / delete_operator / delete_reason`。`IPracticeStore` 预留 `RequestDelete / ConfirmDelete / CancelDelete`（纯字符串，Core 零平台类型）；`Query` 只返回 `< 2`，不做物理 DELETE，可按 `client_id` 恢复。将来做同步时 `delete_state=2` 应发 tombstone 而非成绩正文，否则远端会把已删记录同步回来。软删除不抹除明文：要真正抹掉需物理 DELETE + VACUUM，与「可恢复」二选一。
+### P1-2 两阶段软删除确认框（本步）
+
+**状态机跨会话，不是一次操作里连弹两个框**：`delete_state` 0 正常 → 1 待确认删除 → 2 已逻辑删除，另有 `1 → 0` 撤销。申请只是把行标成「待确认删除」，该段仍会被 `Query` 查出、仍可反悔；之后（可以隔次打开窗口，也可以由管理员代确认）再点「确认删除」才让它从列表消失。这样 `state=1` 是看得见、可审计的中间态，而不是一闪而过的瞬时值。恢复（`2 → 0`）与「显示已逻辑删除记录」开关**本步不做**，留后续增量，因此窗口仍固定 `IncludeDeleted=false`，也没有 `Restore` 接口。
+
+**权限与密码**：申请 / 确认 / 撤销三个动作都先过 `AccessPolicy.Check(Delete)`（admin 全段、user 自己段、guest 禁止；`must_change_password` 的账号除改密与写成绩外一律被拦），按钮按选中行状态动态启用。只有「确认删除」消费 `Decision.RequiresReauth`：用当前登录账号的密码走 `LocalAccountStore.校验()`（原 salt 重算 PBKDF2），验证通过才调 `ConfirmDelete`。申请是可逆的低风险动作，不重复输密码。确认框是纯代码 `练习成绩/DeleteActionForm.cs`：申请模式收可选删除原因（≤100 字），确认模式显示已填原因并收密码；两种模式都**不设 `AcceptButton`**、默认落在「取消」，回车不会误提交。
+
+**存储层**：`IPracticeStore.RequestDelete` 补一个 `string reason` 参数（Core 仍只有字符串、零平台类型），`SqlitePracticeStore` 把 `delete_reason` 写进表；`CancelDelete` 连同 `delete_reason / delete_operator / delete_requested_at_utc / delete_confirmed_at_utc` 一起清空。三个方法都检查 `ExecuteNonQuery()` 影响行数 —— `client_id UNIQUE` 正常必为 1，返回 0 说明状态已被别的会话改过（跨会话两阶段天然有竞态），抛异常让窗口提示刷新，避免「点了没反应还以为成功」。确认时间戳沿用 `SqlitePracticeStore.Utc()` 的 `ToString("o")` 口径。操作后按 `client_id` 重新定位选中行。
+
+**审计**：新增 `practice_delete_request / confirm / cancel / denied` 四类，`target_type=practice_record`、`target_id=client_id`，actor 取当前会话（这几个动作都不切换会话）；`detail` 只写段号 / 完成时间 / 原因摘要，**绝不写成绩数值、`raw_goal` 或密码**。权限拒绝、密码验证失败也按 `result=denied` 留痕。底层写审计自带 `try/catch`，失败绝不阻断操作或跟打。
+
+表结构层面：`practice` 仍是 39 列零改动，`delete_state` 0 / 1 / 2 与 `delete_requested_at_utc / delete_confirmed_at_utc / delete_operator / delete_reason` 四列早已建好；`Query` 只返回 `< 2`，不做物理 DELETE。将来做同步时 `delete_state=2` 应发 tombstone 而非成绩正文，否则远端会把已删记录同步回来。软删除不抹除明文：要真正抹掉需物理 DELETE + VACUUM，与「可恢复」二选一。
 
 删账号只移除 `Ttyping.db` 的 `local_account` 条目与 ini 里可能指向它的 `上次账号` 指针；若删的是当前登录账号，会话立即退回访客。**不级联删除成绩**：`practice.account_id` 是写入瞬间的 GUID 字符串快照，账号消失后历史行仍可查，同名新建账号会拿到新 GUID，不会继承旧成绩。
 

@@ -219,6 +219,9 @@
     <Compile Include="练习成绩\HistoryForm.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="练习成绩\DeleteActionForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="发文重写\SendTextStatic.cs">
       <SubType>Form</SubType>
     </Compile>

@@ -10,15 +10,19 @@ using WindowsFormsApplication2.本地账号;
 namespace WindowsFormsApplication2.练习成绩
 {
     /// <summary>
-    /// P1-1b：只读「历史成绩」窗口。纯代码构造，不动 Designer；本步不放任何删除按钮（P1-2 才做）。
+    /// P1-1b 只读「历史成绩」窗口 + P1-2 两阶段软删除入口。纯代码构造，不动 Designer。
     ///
-    /// 三条硬约束：
+    /// 硬约束：
     /// 1) 查询条件一律由 PracticeQueryPolicy.生成() 产出，UI 不自己拼 account_id，
     ///    也不提供「全部账号」绕过开关；逐行再用 AccessPolicy.Check(Read) 兜一次。
+    ///    本步仍不给 IncludeDeleted=true 的开关，state=2 的行查不到，恢复留后续步骤。
     /// 2) 身份消歧看 account_id 而不是显示名：内置访客段是保留串 "guest"，
     ///    名为 guest 的具名账号写的是自己的 GUID，所以两者在表里物理隔离。
     /// 3) 详情区不拿 raw_goal 当本段证据（实测常为空），改展示 detail_json 里
     ///    必定新鲜的 13 列屏幕成绩；account_display_name 是快照，绝不回查账号表。
+    /// 4) P1-2 删除是跨会话状态机 0 → 1 → 2（另可 1 → 0 撤销）：三个动作都先过
+    ///    AccessPolicy.Check(Delete)，只有「确认删除」消费 RequiresReauth 验当前账号密码。
+    ///    审计按 ok / denied 写在窗口层，detail 绝不记成绩数值、raw_goal 或密码。
     /// </summary>
     public sealed class HistoryForm : Form
     {
@@ -38,6 +42,9 @@ namespace WindowsFormsApplication2.练习成绩
         private readonly Button 上一页 = new Button();
         private readonly Button 下一页 = new Button();
         private readonly Button 刷新 = new Button();
+        private readonly Button 申请删除 = new Button();
+        private readonly Button 确认删除 = new Button();
+        private readonly Button 撤销申请 = new Button();
 
         private IList<PracticeRecord> 当前页 = new List<PracticeRecord>();
         private int offset = 0;
@@ -55,7 +62,7 @@ namespace WindowsFormsApplication2.练习成绩
             顶部.Dock = DockStyle.Top;
             顶部.Height = 78;
 
-            说明.Text = "只读窗口：可见范围由当前登录身份决定，不提供跨账号查看开关；本页不含删除入口。";
+            说明.Text = "两阶段软删除：申请 → 待确认删除（仍可见、可撤销）→ 确认删除（需密码，之后从列表移除）；可见范围由当前登录身份决定。";
             说明.Location = new Point(12, 10);
             说明.AutoSize = true;
 
@@ -84,7 +91,23 @@ namespace WindowsFormsApplication2.练习成绩
             刷新.Size = new Size(80, 24);
             刷新.Click += delegate(object s, EventArgs e) { 载入(); };
 
-            顶部.Controls.AddRange(new Control[] { 说明, 状态, 上一页, 下一页, 刷新 });
+            申请删除.Text = "申请删除";
+            申请删除.Location = new Point(288, 54);
+            申请删除.Size = new Size(88, 24);
+            申请删除.Click += delegate(object s, EventArgs e) { 申请点击(); };
+
+            确认删除.Text = "确认删除";
+            确认删除.Location = new Point(382, 54);
+            确认删除.Size = new Size(88, 24);
+            确认删除.Click += delegate(object s, EventArgs e) { 确认点击(); };
+
+            撤销申请.Text = "撤销申请";
+            撤销申请.Location = new Point(476, 54);
+            撤销申请.Size = new Size(88, 24);
+            撤销申请.Click += delegate(object s, EventArgs e) { 撤销点击(); };
+
+            顶部.Controls.AddRange(new Control[] {
+                说明, 状态, 上一页, 下一页, 刷新, 申请删除, 确认删除, 撤销申请 });
 
             grid.Dock = DockStyle.Fill;
             grid.ReadOnly = true;
@@ -98,7 +121,10 @@ namespace WindowsFormsApplication2.练习成绩
             grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
             grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
             grid.ScrollBars = ScrollBars.Both;
-            grid.SelectionChanged += delegate(object s, EventArgs e) { if (!载入中) 显示详情(); };
+            grid.SelectionChanged += delegate(object s, EventArgs e)
+            {
+                if (!载入中) { 显示详情(); 更新操作按钮(); }
+            };
             建列();
 
             Panel 上 = new Panel();
@@ -163,6 +189,14 @@ namespace WindowsFormsApplication2.练习成绩
 
         private void 载入()
         {
+            载入(null);
+        }
+
+        /// <summary>
+        /// 定位ClientId 让操作后刷新能回到同一段；确认删除后该行已查不到，自然落到第一行。
+        /// </summary>
+        private void 载入(string 定位ClientId)
+        {
             try
             {
                 PracticeQuery 过滤 = new PracticeQuery();
@@ -183,7 +217,7 @@ namespace WindowsFormsApplication2.练习成绩
                     if (d.Allowed) 可见.Add(r);
                 }
                 当前页 = 可见;
-                填表(可见);
+                填表(可见, 定位ClientId);
 
                 VisibleScope scope = AccessPolicy.ScopeOf(主体);
                 string 范围 = scope == VisibleScope.All ? "全部账号"
@@ -206,13 +240,14 @@ namespace WindowsFormsApplication2.练习成绩
                 载入中 = false;
                 状态.Text = "读取历史成绩失败：" + ex.Message;
                 详情.Text = "读取历史成绩失败：\r\n" + ex.ToString()
-                    + "\r\n\r\n窗口保持只读，不会影响正在进行的跟打。";
+                    + "\r\n\r\n读取失败不影响正在进行的跟打。";
                 上一页.Enabled = false;
                 下一页.Enabled = false;
+                更新操作按钮();
             }
         }
 
-        private void 填表(IList<PracticeRecord> 列表)
+        private void 填表(IList<PracticeRecord> 列表, string 定位ClientId)
         {
             载入中 = true;
             grid.Rows.Clear();
@@ -236,9 +271,19 @@ namespace WindowsFormsApplication2.练习成绩
                     状态文本(r.DeleteState),
                     空(r.ClientId));
             }
-            if (grid.Rows.Count > 0) grid.CurrentCell = grid.Rows[0].Cells[0];
+            if (grid.Rows.Count > 0)
+            {
+                int 目标 = 0;
+                if (!string.IsNullOrEmpty(定位ClientId))
+                {
+                    for (int i = 0; i < 列表.Count; i++)
+                        if (列表[i].ClientId == 定位ClientId) { 目标 = i; break; }
+                }
+                if (目标 < grid.Rows.Count) grid.CurrentCell = grid.Rows[目标].Cells[0];
+            }
             载入中 = false;
             显示详情();
+            更新操作按钮();
         }
 
         private void 显示详情()
@@ -252,7 +297,7 @@ namespace WindowsFormsApplication2.练习成绩
             }
             PracticeRecord r = 当前页[idx];
             StringBuilder b = new StringBuilder();
-            b.AppendLine("client_id：" + 空(r.ClientId) + "   （每段唯一，P1-2 软删 / 恢复按它定位）");
+            b.AppendLine("client_id：" + 空(r.ClientId) + "   （每段唯一，两阶段软删按它定位）");
             b.AppendLine("account_id：" + 空(r.AccountId) + "   （写入瞬间的 GUID 快照；删账号后仍保留，不回查账号表）");
             b.AppendLine("身份标识：" + (是内置访客段(r) ? "内置访客段" : "具名账号段")
                 + "；显示名：" + 空(r.AccountDisplayName)
@@ -282,6 +327,177 @@ namespace WindowsFormsApplication2.练习成绩
             详情.Text = b.ToString();
             详情.SelectionStart = 0;
             详情.SelectionLength = 0;
+        }
+
+        // ===== P1-2：两阶段软删除（0 → 1 → 2，另可 1 → 0 撤销）=====
+
+        private PracticeRecord 当前选中()
+        {
+            if (grid.CurrentCell == null) return null;
+            int idx = grid.CurrentCell.RowIndex;
+            return idx >= 0 && idx < 当前页.Count ? 当前页[idx] : null;
+        }
+
+        /// <summary>三个动作都过 Delete 策略：admin 全段 / user 自己段 / guest 禁。</summary>
+        private static Decision 判定删除(PracticeRecord r)
+        {
+            return AccessPolicy.Check(LocalAccountSession.当前主体(),
+                ResourceKind.PracticeRecord, Operation.Delete, r.AccountId, false, false);
+        }
+
+        /// <summary>按选中行的 delete_state 决定哪些按钮可用；无权限（访客 / 未改密）一律灰。</summary>
+        private void 更新操作按钮()
+        {
+            PracticeRecord r = 当前选中();
+            bool 有权 = r != null && 判定删除(r).Allowed;
+            申请删除.Enabled = 有权 && r.DeleteState == 0;
+            确认删除.Enabled = 有权 && r.DeleteState == 1;
+            撤销申请.Enabled = 有权 && r.DeleteState == 1;
+        }
+
+        private static string 概要(PracticeRecord r)
+        {
+            return "完成时间（本地）：" + 本地时间(r.FinishedAtUtc, r.TzOffsetMinutes) + "\r\n"
+                + "文章：" + 空(r.ArticleTitle) + "    段号：" + 空(r.SegmentNo)
+                + "    速度：" + 数(r.Speed) + "\r\n"
+                + "account_id：" + 空(r.AccountId) + "\r\n"
+                + "client_id：" + 空(r.ClientId);
+        }
+
+        private static string 摘要(string s, int 上限)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            s = s.Replace("\r", " ").Replace("\n", " ").Trim();
+            return s.Length <= 上限 ? s : s.Substring(0, 上限) + "…";
+        }
+
+        /// <summary>审计 detail 只写定位信息与原因摘要，不写成绩数值 / raw_goal / 密码。</summary>
+        private static string 动作细节(PracticeRecord r, string 原因)
+        {
+            return "段号=" + 摘要(空(r.SegmentNo), 20)
+                + "；完成=" + 摘要(空(r.FinishedAtUtc), 32)
+                + "；原因=" + (string.IsNullOrEmpty(原因) ? "(未填)" : 摘要(原因, 60));
+        }
+
+        /// <summary>
+        /// 成绩类审计统一在窗口层写。actor 取当前会话（这几个动作都不切换会话），
+        /// target_id 用 client_id；底层写审计自带 try/catch，失败绝不阻断操作。
+        /// </summary>
+        private static void 写成绩审计(string action, string clientId, string detail, string result)
+        {
+            LocalAccountStore 账号库 = LocalAccountSession.Store;
+            if (账号库 == null) return;
+            账号库.写审计事件(action, "practice_record", clientId, detail, result,
+                string.IsNullOrEmpty(LocalAccountSession.CurrentAccountId)
+                    ? LocalAccountStore.访客Id : LocalAccountSession.CurrentAccountId,
+                string.IsNullOrEmpty(LocalAccountSession.CurrentDisplayName)
+                    ? "访客" : LocalAccountSession.CurrentDisplayName);
+        }
+
+        /// <summary>结果只在本窗口内提示，不弹框、不影响跟打。</summary>
+        private void 结果提示(string 文本)
+        {
+            状态.Text = 文本;
+            详情.Text = 文本 + "\r\n\r\n窗口保持可用，跟打主流程不受影响。";
+        }
+
+        private void 申请点击()
+        {
+            PracticeRecord r = 当前选中();
+            if (r == null) return;
+            Decision d = 判定删除(r);
+            if (!d.Allowed)
+            {
+                写成绩审计("practice_delete_denied", r.ClientId, "申请被拒：" + d.Reason, "denied");
+                结果提示("不能申请删除：" + d.Reason);
+                return;
+            }
+            using (DeleteActionForm f = new DeleteActionForm(false, 概要(r), "", false))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    // 申请阶段不消费 RequiresReauth：可逆、行仍可见，不必输密码。
+                    store.RequestDelete(r.ClientId, LocalAccountSession.CurrentAccountId, f.原因);
+                    写成绩审计("practice_delete_request", r.ClientId, 动作细节(r, f.原因), "ok");
+                    载入(r.ClientId);
+                    状态.Text = "已申请删除（待确认，可撤销） | " + 状态.Text;
+                }
+                catch (Exception ex) { 结果提示("申请未完成：" + ex.Message); }
+            }
+        }
+
+        private void 确认点击()
+        {
+            PracticeRecord r = 当前选中();
+            if (r == null) return;
+            Decision d = 判定删除(r);
+            if (!d.Allowed)
+            {
+                写成绩审计("practice_delete_denied", r.ClientId, "确认被拒：" + d.Reason, "denied");
+                结果提示("不能确认删除：" + d.Reason);
+                return;
+            }
+            LocalAccountStore 账号库 = LocalAccountSession.Store;
+            LocalAccount 我 = null;
+            // 只有确认阶段消费 RequiresReauth；申请是可逆的低风险动作。
+            if (d.RequiresReauth)
+            {
+                我 = 账号库 == null ? null : 账号库.按Id查找(LocalAccountSession.CurrentAccountId);
+                if (我 == null || 账号库 == null)
+                {
+                    写成绩审计("practice_delete_denied", r.ClientId,
+                        "确认被拒：当前会话没有可验证的本地账号", "denied");
+                    结果提示("请先登录本地账号，再确认删除。");
+                    return;
+                }
+            }
+            using (DeleteActionForm f = new DeleteActionForm(true, 概要(r), 空(r.DeleteReason), d.RequiresReauth))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK) return;
+                if (d.RequiresReauth && !账号库.校验(我, f.密码))
+                {
+                    写成绩审计("practice_delete_denied", r.ClientId,
+                        "确认时密码验证失败（" + 我.Name + "）", "denied");
+                    结果提示("密码不正确，未删除该段。");
+                    return;
+                }
+                try
+                {
+                    store.ConfirmDelete(r.ClientId, SqlitePracticeStore.Utc(DateTime.UtcNow));
+                    写成绩审计("practice_delete_confirm", r.ClientId,
+                        动作细节(r, 空(r.DeleteReason)), "ok");
+                    载入(null);
+                    状态.Text = "已确认删除（正文仍在库中，可由管理员恢复） | " + 状态.Text;
+                }
+                catch (Exception ex) { 结果提示("确认未完成：" + ex.Message); }
+            }
+        }
+
+        private void 撤销点击()
+        {
+            PracticeRecord r = 当前选中();
+            if (r == null) return;
+            Decision d = 判定删除(r);
+            if (!d.Allowed)
+            {
+                写成绩审计("practice_delete_denied", r.ClientId, "撤销被拒：" + d.Reason, "denied");
+                结果提示("不能撤销申请：" + d.Reason);
+                return;
+            }
+            if (MessageBox.Show(this,
+                    "撤销对这一段的删除申请？\r\n\r\n状态将回到「正常」，删除原因、申请人与发起时间会一并清空。",
+                    "撤销删除申请", MessageBoxButtons.OKCancel, MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            try
+            {
+                store.CancelDelete(r.ClientId);
+                写成绩审计("practice_delete_cancel", r.ClientId,
+                    动作细节(r, 空(r.DeleteReason)), "ok");
+                载入(r.ClientId);
+                状态.Text = "已撤销删除申请 | " + 状态.Text;
+            }
+            catch (Exception ex) { 结果提示("撤销未完成：" + ex.Message); }
         }
 
         /// <summary>

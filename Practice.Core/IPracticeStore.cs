@@ -17,9 +17,10 @@ namespace TypingPractice.Core
         /// </summary>
         IReadOnlyList<PracticeRecord> Query(PracticeQuery query);
 
-        // 删除确认的状态迁移：0 → 1（发起，等待 UI 二次确认）→ 2（确认删除）；
-        // P0b 只预留接口与列，确认框随 P1 的历史成绩窗口一起做。
-        void RequestDelete(string clientId, string operatorAccountId);
+        // 删除确认的状态迁移：0 → 1（发起，等待跨会话二次确认）→ 2（确认删除）；
+        // 1 → 0 由 CancelDelete 撤销。P1-2：reason 只放删除缘由摘要，
+        // 绝不传成绩正文或密码；Core 接口签名里仍然只有字符串。
+        void RequestDelete(string clientId, string operatorAccountId, string reason);
         void ConfirmDelete(string clientId, string confirmedAtUtc);
         void CancelDelete(string clientId);
     }
