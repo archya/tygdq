@@ -357,5 +357,26 @@ INSERT INTO practice (
                     throw new InvalidOperationException("该段状态已变化，请刷新后重试。");
             }
         }
+
+        /// <summary>
+        /// P1-3 恢复：2 → 0 一步到位，四个删除列与 CancelDelete 一样全部清空，
+        /// 不保留旧原因 / 操作者，避免恢复后详情区残留一次已撤销的删除决定。
+        /// 成绩数值列一个都不碰（成绩不可变）；WHERE 带 delete_state=2 且检查
+        /// 影响行数，防止并发下把别人的新删除又改回正常。审计由调用方按 ok/denied 写。
+        /// </summary>
+        public void Restore(string clientId)
+        {
+            确保表();
+            using (SQLiteConnection c = 打开())
+            using (SQLiteCommand cmd = new SQLiteCommand(
+                "UPDATE practice SET delete_state=0, delete_requested_at_utc=NULL, " +
+                "delete_operator=NULL, delete_reason=NULL, delete_confirmed_at_utc=NULL " +
+                "WHERE client_id=@id AND delete_state=2", c))
+            {
+                加参(cmd, "@id", clientId);
+                if (cmd.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("该段状态已变化，请刷新后重试。");
+            }
+        }
     }
 }

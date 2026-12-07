@@ -10,12 +10,14 @@ using WindowsFormsApplication2.本地账号;
 namespace WindowsFormsApplication2.练习成绩
 {
     /// <summary>
-    /// P1-1b 只读「历史成绩」窗口 + P1-2 两阶段软删除入口。纯代码构造，不动 Designer。
+    /// P1-1b 只读「历史成绩」窗口 + P1-2 两阶段软删除 + P1-3 恢复 / 已删除显示。
+    /// 纯代码构造，不动 Designer。
     ///
     /// 硬约束：
     /// 1) 查询条件一律由 PracticeQueryPolicy.生成() 产出，UI 不自己拼 account_id，
     ///    也不提供「全部账号」绕过开关；逐行再用 AccessPolicy.Check(Read) 兜一次。
-    ///    本步仍不给 IncludeDeleted=true 的开关，state=2 的行查不到，恢复留后续步骤。
+    ///    P1-3 的「显示已逻辑删除」开关只影响是否连 state=2 一起查，
+    ///    AccountId 仍由 ScopeOf 覆盖，且仅管理员可勾选。
     /// 2) 身份消歧看 account_id 而不是显示名：内置访客段是保留串 "guest"，
     ///    名为 guest 的具名账号写的是自己的 GUID，所以两者在表里物理隔离。
     /// 3) 详情区不拿 raw_goal 当本段证据（实测常为空），改展示 detail_json 里
@@ -23,6 +25,10 @@ namespace WindowsFormsApplication2.练习成绩
     /// 4) P1-2 删除是跨会话状态机 0 → 1 → 2（另可 1 → 0 撤销）：三个动作都先过
     ///    AccessPolicy.Check(Delete)，只有「确认删除」消费 RequiresReauth 验当前账号密码。
     ///    审计按 ok / denied 写在窗口层，detail 绝不记成绩数值、raw_goal 或密码。
+    /// 5) P1-3 恢复是 2 → 0 一步到位（管理员最终决定，不再经过待确认），
+    ///    先过 AccessPolicy.Check(Restore)（仅 admin + RequiresReauth），
+    ///    弹 RestoreActionForm 验当前管理员密码，再调 IPracticeStore.Restore。
+    ///    审计 practice_restore / practice_restore_denied；开关本身纯显示、不记审计。
     /// </summary>
     public sealed class HistoryForm : Form
     {
@@ -45,6 +51,8 @@ namespace WindowsFormsApplication2.练习成绩
         private readonly Button 申请删除 = new Button();
         private readonly Button 确认删除 = new Button();
         private readonly Button 撤销申请 = new Button();
+        private readonly Button 恢复 = new Button();
+        private readonly CheckBox 显示已删除 = new CheckBox();
 
         private IList<PracticeRecord> 当前页 = new List<PracticeRecord>();
         private int offset = 0;
@@ -52,7 +60,7 @@ namespace WindowsFormsApplication2.练习成绩
 
         public HistoryForm()
         {
-            this.Text = "历史成绩（只读）";
+            this.Text = "历史成绩";
             this.StartPosition = FormStartPosition.CenterParent;
             this.Size = new Size(1180, 720);
             this.MinimumSize = new Size(900, 520);
@@ -62,7 +70,7 @@ namespace WindowsFormsApplication2.练习成绩
             顶部.Dock = DockStyle.Top;
             顶部.Height = 78;
 
-            说明.Text = "两阶段软删除：申请 → 待确认删除（仍可见、可撤销）→ 确认删除（需密码，之后从列表移除）；可见范围由当前登录身份决定。";
+            说明.Text = "两阶段软删除：申请 → 待确认删除（可撤销）→ 确认删除（需密码，从列表移除）；管理员可勾选「显示已逻辑删除」并恢复该段；可见范围由当前登录身份决定。";
             说明.Location = new Point(12, 10);
             说明.AutoSize = true;
 
@@ -106,8 +114,25 @@ namespace WindowsFormsApplication2.练习成绩
             撤销申请.Size = new Size(88, 24);
             撤销申请.Click += delegate(object s, EventArgs e) { 撤销点击(); };
 
+            恢复.Text = "恢复该段";
+            恢复.Location = new Point(570, 54);
+            恢复.Size = new Size(88, 24);
+            恢复.Click += delegate(object s, EventArgs e) { 恢复点击(); };
+
+            显示已删除.Text = "显示已逻辑删除（仅管理员）";
+            显示已删除.Location = new Point(668, 56);
+            显示已删除.Size = new Size(196, 22);
+            显示已删除.CheckedChanged += delegate(object s, EventArgs e)
+            {
+                // 开关只改变是否连 state=2 一起查；换集合后 offset 必须归零，否则会落到空页。
+                // 纯显示动作，不写库、不记审计。
+                offset = 0;
+                载入();
+            };
+
             顶部.Controls.AddRange(new Control[] {
-                说明, 状态, 上一页, 下一页, 刷新, 申请删除, 确认删除, 撤销申请 });
+                说明, 状态, 上一页, 下一页, 刷新, 申请删除, 确认删除, 撤销申请,
+                恢复, 显示已删除 });
 
             grid.Dock = DockStyle.Fill;
             grid.ReadOnly = true;
@@ -199,14 +224,19 @@ namespace WindowsFormsApplication2.练习成绩
         {
             try
             {
+                Principal 主体 = LocalAccountSession.当前主体();
+                // P1-3：开关仅管理员可用。查询条件再与一次 IsAdmin 相与，
+                // 即便会话中途变化或复选框状态残留，也不会把 state=2 放给非管理员。
+                显示已删除.Enabled = 主体.IsAdmin;
+
                 PracticeQuery 过滤 = new PracticeQuery();
                 过滤.Limit = 每页;
                 过滤.Offset = offset;
                 // 默认 false：只看 delete_state < 2。state=1「待确认删除」仍会查出，由状态列标注。
-                过滤.IncludeDeleted = false;
+                // 仅管理员勾选时连 state=2 一起查出，供恢复使用；AccountId 仍由策略覆盖。
+                过滤.IncludeDeleted = 主体.IsAdmin && 显示已删除.Checked;
 
                 PracticeQuery q = PracticeQueryPolicy.生成(过滤);
-                Principal 主体 = LocalAccountSession.当前主体();
                 List<PracticeRecord> 可见 = new List<PracticeRecord>();
                 foreach (PracticeRecord r in store.Query(q))
                 {
@@ -226,6 +256,10 @@ namespace WindowsFormsApplication2.练习成绩
                     + " | 当前身份：" + LocalAccountSession.CurrentDisplayName
                     + " | 第 " + (offset / 每页 + 1).ToString(CultureInfo.InvariantCulture) + " 页"
                     + " | 本页 " + 可见.Count.ToString(CultureInfo.InvariantCulture) + " 段";
+                if (主体.IsAdmin && 显示已删除.Checked)
+                    状态.Text += " | 含已逻辑删除记录（可恢复）";
+                else if (!主体.IsAdmin)
+                    状态.Text += " | 「显示已逻辑删除」仅管理员可用";
                 if (可见.Count == 0 && scope != VisibleScope.All)
                     状态.Text += "（当前身份看不到具名账号的段；如需查看请到「菜单 → 本地账号」登录相应账号或管理员）";
 
@@ -345,14 +379,25 @@ namespace WindowsFormsApplication2.练习成绩
                 ResourceKind.PracticeRecord, Operation.Delete, r.AccountId, false, false);
         }
 
-        /// <summary>按选中行的 delete_state 决定哪些按钮可用；无权限（访客 / 未改密）一律灰。</summary>
+        /// <summary>
+        /// 按选中行的 delete_state 决定哪些按钮可用；无权限（访客 / 未改密）一律灰。
+        /// P1-3：state=2 的行只允许「恢复」（且仅 admin），其余三个删除按钮全灰。
+        /// </summary>
         private void 更新操作按钮()
         {
             PracticeRecord r = 当前选中();
-            bool 有权 = r != null && 判定删除(r).Allowed;
-            申请删除.Enabled = 有权 && r.DeleteState == 0;
-            确认删除.Enabled = 有权 && r.DeleteState == 1;
-            撤销申请.Enabled = 有权 && r.DeleteState == 1;
+            bool 有权删 = r != null && 判定删除(r).Allowed;
+            申请删除.Enabled = 有权删 && r.DeleteState == 0;
+            确认删除.Enabled = 有权删 && r.DeleteState == 1;
+            撤销申请.Enabled = 有权删 && r.DeleteState == 1;
+            恢复.Enabled = r != null && r.DeleteState == 2 && 判定恢复(r).Allowed;
+        }
+
+        /// <summary>恢复仅管理员 + RequiresReauth（AccessPolicy 已定稿，这里不重复判定角色）。</summary>
+        private static Decision 判定恢复(PracticeRecord r)
+        {
+            return AccessPolicy.Check(LocalAccountSession.当前主体(),
+                ResourceKind.PracticeRecord, Operation.Restore, r.AccountId, false, false);
         }
 
         private static string 概要(PracticeRecord r)
@@ -498,6 +543,62 @@ namespace WindowsFormsApplication2.练习成绩
                 状态.Text = "已撤销删除申请 | " + 状态.Text;
             }
             catch (Exception ex) { 结果提示("撤销未完成：" + ex.Message); }
+        }
+
+        // ===== P1-3：恢复（2 → 0）与「显示已逻辑删除」开关 =====
+
+        /// <summary>
+        /// 恢复是管理员的最终决定，2 → 0 一步到位、不再经过待确认。
+        /// 先过 AccessPolicy.Check(Restore)（仅 admin + RequiresReauth），
+        /// 无权限 / 无会话 / 密码错都按 practice_restore_denied 留痕；
+        /// 成功后写 practice_restore，按 client_id 重新定位（行仍在列表，状态变「正常」）。
+        /// 审计 detail 复用 动作细节()：只记段号 / 完成时间 / 原删除原因摘要，
+        /// 绝不记成绩数值、raw_goal 或密码。开关本身纯显示，不写库、不记审计。
+        /// </summary>
+        private void 恢复点击()
+        {
+            PracticeRecord r = 当前选中();
+            if (r == null) return;
+            Decision d = 判定恢复(r);
+            if (!d.Allowed)
+            {
+                写成绩审计("practice_restore_denied", r.ClientId, "恢复被拒：" + d.Reason, "denied");
+                结果提示("不能恢复该段：" + d.Reason);
+                return;
+            }
+            LocalAccountStore 账号库 = LocalAccountSession.Store;
+            LocalAccount 我 = null;
+            if (d.RequiresReauth)
+            {
+                我 = 账号库 == null ? null : 账号库.按Id查找(LocalAccountSession.CurrentAccountId);
+                if (我 == null || 账号库 == null)
+                {
+                    写成绩审计("practice_restore_denied", r.ClientId,
+                        "恢复被拒：当前会话没有可验证的管理员账号", "denied");
+                    结果提示("请先登录管理员账号，再恢复该段。");
+                    return;
+                }
+            }
+            using (RestoreActionForm f = new RestoreActionForm(概要(r), 空(r.DeleteReason)))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK) return;
+                if (d.RequiresReauth && !账号库.校验(我, f.密码))
+                {
+                    写成绩审计("practice_restore_denied", r.ClientId,
+                        "恢复时密码验证失败（" + 我.Name + "）", "denied");
+                    结果提示("密码不正确，未恢复该段。");
+                    return;
+                }
+                try
+                {
+                    store.Restore(r.ClientId);
+                    写成绩审计("practice_restore", r.ClientId,
+                        动作细节(r, 空(r.DeleteReason)), "ok");
+                    载入(r.ClientId);
+                    状态.Text = "已恢复该段（状态回到正常，四个删除列已清空） | " + 状态.Text;
+                }
+                catch (Exception ex) { 结果提示("恢复未完成：" + ex.Message); }
+            }
         }
 
         /// <summary>

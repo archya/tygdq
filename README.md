@@ -53,7 +53,7 @@ v0.94.18
 
 权限收口（第 5 步）：登录窗口的账号栏改为**可选择 + 可手动输入**，下拉列表只列当前主体按 `AccessPolicy` 有权 `Read` 的账号名（访客为空、普通用户只有自己、管理员全部），不再为「认证前账号选择器」显式豁免列出全部账号；列表里没有的账号直接输入名称 + 密码即可登录 —— 这一步是**认证**而非授权，只暴露名称字符串，不把 salt / hash / role 交给 UI，名称必须精确匹配。成绩写入点不插策略检查（`Create` 恒放行，且 `IPracticeStore` 没有 `Update` 方法，「成绩 U 禁止」天然成立）；将来 P1 的历史成绩窗口一律通过 `练习成绩/PracticeQueryPolicy.生成()` 取查询条件，由 `AccessPolicy.ScopeOf()` 决定可见范围，UI 不自己拼 `account_id`。`PracticeQuery` 现在带 `Offset` 分页与 `IncludeDeleted`（默认仍只看 `delete_state<2`，置 true 才连已软删行一起返回），避免 P1 再改接口签名。
 
-审计全量接入（第 6 步）：`audit_log` append-only、只 INSERT，底层写入自带 `try/catch` 静默隔离（审计失败绝不阻断登录或跟打）。事件清单 = 已有的 `account_migrate` / `admin_bootstrap` / `account_create` / `account_delete(_denied)` / `password_change(_rejected)`，加上新增的三类会话事件 `account_login` / `account_switch` / `account_logout`，以及两类 `result=denied` 失败留痕 `login_failed` / `account_delete_password_failed`。**actor 必须是切换前的身份快照**：登录由 guest 发起（actor=guest、target=新账号）、切换由旧账号发起、登出由被登出账号发起；启动静默恢复**不记审计**，避免 append-only 表被每次启动刷屏。审计绝不记录密码明文、哈希或成绩原文；「成绩软删」已在 P1-2 接入（新增 `practice_delete_*` 四类事件），「恢复 / 导出」「角色变更」「审计查看 UI」仍留待后续 P1 步骤。
+审计全量接入（第 6 步）：`audit_log` append-only、只 INSERT，底层写入自带 `try/catch` 静默隔离（审计失败绝不阻断登录或跟打）。事件清单 = 已有的 `account_migrate` / `admin_bootstrap` / `account_create` / `account_delete(_denied)` / `password_change(_rejected)`，加上新增的三类会话事件 `account_login` / `account_switch` / `account_logout`，以及两类 `result=denied` 失败留痕 `login_failed` / `account_delete_password_failed`。**actor 必须是切换前的身份快照**：登录由 guest 发起（actor=guest、target=新账号）、切换由旧账号发起、登出由被登出账号发起；启动静默恢复**不记审计**，避免 append-only 表被每次启动刷屏。审计绝不记录密码明文、哈希或成绩原文；**成绩软删**已在 P1-2 接入（新增 `practice_delete_*` 四类事件），**恢复**已在 P1-3 接入（新增 `practice_restore` / `practice_restore_denied`），「导出」「角色变更」「审计查看 UI」仍留待后续 P1 步骤。
 
 ### P1-1 历史成绩窗口（1a / 1b 已交付）
 
@@ -65,7 +65,7 @@ v0.94.18
 
 ### P1-2 两阶段软删除确认框（本步）
 
-**状态机跨会话，不是一次操作里连弹两个框**：`delete_state` 0 正常 → 1 待确认删除 → 2 已逻辑删除，另有 `1 → 0` 撤销。申请只是把行标成「待确认删除」，该段仍会被 `Query` 查出、仍可反悔；之后（可以隔次打开窗口，也可以由管理员代确认）再点「确认删除」才让它从列表消失。这样 `state=1` 是看得见、可审计的中间态，而不是一闪而过的瞬时值。恢复（`2 → 0`）与「显示已逻辑删除记录」开关**本步不做**，留后续增量，因此窗口仍固定 `IncludeDeleted=false`，也没有 `Restore` 接口。
+**状态机跨会话，不是一次操作里连弹两个框**：`delete_state` 0 正常 → 1 待确认删除 → 2 已逻辑删除，另有 `1 → 0` 撤销。申请只是把行标成「待确认删除」，该段仍会被 `Query` 查出、仍可反悔；之后（可以隔次打开窗口，也可以由管理员代确认）再点「确认删除」才让它从列表消失。这样 `state=1` 是看得见、可审计的中间态，而不是一闪而过的瞬时值。恢复（`2 → 0`）与「显示已逻辑删除记录」开关**本步不做**，留后续增量（已在 P1-3 落地），因此 P1-2 的窗口仍固定 `IncludeDeleted=false`，也没有 `Restore` 接口。
 
 **权限与密码**：申请 / 确认 / 撤销三个动作都先过 `AccessPolicy.Check(Delete)`（admin 全段、user 自己段、guest 禁止；`must_change_password` 的账号除改密与写成绩外一律被拦），按钮按选中行状态动态启用。只有「确认删除」消费 `Decision.RequiresReauth`：用当前登录账号的密码走 `LocalAccountStore.校验()`（原 salt 重算 PBKDF2），验证通过才调 `ConfirmDelete`。申请是可逆的低风险动作，不重复输密码。确认框是纯代码 `练习成绩/DeleteActionForm.cs`：申请模式收可选删除原因（≤100 字），确认模式显示已填原因并收密码；两种模式都**不设 `AcceptButton`**、默认落在「取消」，回车不会误提交。
 
@@ -78,6 +78,18 @@ v0.94.18
 删账号只移除 `Ttyping.db` 的 `local_account` 条目与 ini 里可能指向它的 `上次账号` 指针；若删的是当前登录账号，会话立即退回访客。**不级联删除成绩**：`practice.account_id` 是写入瞬间的 GUID 字符串快照，账号消失后历史行仍可查，同名新建账号会拿到新 GUID，不会继承旧成绩。
 
 注意：现有 `[记录]` / `[今日跟打]` 累计量仍是**全机合计**，不按账号拆分；SQLite 明细按 `account_id` 区分。启用前的历史累计无法回填为逐段明细。`Ttyping.db`（与 `-wal` / `-shm`）和 `Ttyping.ty` 一样是本地个人数据，可能含成绩全文里的 QQ 号 / 群名，不提交到仓库。数据库走 WAL + `busy_timeout=3000` + 每次写入一条短连接，同目录多个不同名 exe 并存也不会互相卡死。
+
+### P1-3 恢复与「显示已逻辑删除」开关（本步）
+
+**范围**：只做「恢复 + 显示开关」，补齐 P1-2 定稿时明确留的口子；导出 / 角色变更 / 审计查看 UI 仍是各自独立的后续增量。
+
+**显示开关**：`HistoryForm` 顶部新增 `显示已逻辑删除（仅管理员）` 复选框，只有 `Principal.IsAdmin` 为真时可用；切换时把 `offset` 归零，避免换查询集合后落到空页。查询仍走 `PracticeQueryPolicy.生成()`：`IncludeDeleted` 原样透传到 `SqlitePracticeStore.Query`（默认带 `AND delete_state<2`，勾选后省略该条件），而 `AccountId` 仍由 `AccessPolicy.ScopeOf()` 覆盖，逐行再用 `Check(Read)` 兜一次 —— 即使手工传入 `IncludeDeleted=true` 也看不到别人的段。窗口层还把 `IncludeDeleted` 与 `IsAdmin` 相与，双重保险。开关是纯显示动作，不写库、不记审计；非管理员的状态栏会提示「仅管理员可用」。
+
+**恢复 2 → 0**：`IPracticeStore` 新增 `void Restore(string clientId)`（Core 仍零平台类型），`SqlitePracticeStore.Restore` 一条 `UPDATE ... SET delete_state=0` 并把 `delete_requested_at_utc / delete_confirmed_at_utc / delete_operator / delete_reason` 四列全部清空，与 `CancelDelete` 的清法一致；`WHERE client_id=@id AND delete_state=2` 且检查 `ExecuteNonQuery()!=1` 抛「该段状态已变化，请刷新后重试。」防跨会话竞态。**不走 `2 → 1`**：恢复是管理员的最终决定，再经过一次「待确认删除」没有意义，旧原因残留还会污染详情区。恢复只迁移 `delete_state`，不碰任何成绩数值 —— 与「成绩 U 一律禁止」的定稿不冲突，纠错仍然是软删 + 重打。
+
+**按钮与密码**：`state=2` 的行只启用「恢复该段」，三个删除按钮全灰；点击先过 `AccessPolicy.Check(Restore)`（Core 已定稿：仅 admin + `AllowWithReauth`），再弹纯代码 `练习成绩/RestoreActionForm.cs`（显示段概要 + 原删除原因 + 当前管理员密码，与 P1-2 的 `DeleteActionForm` 分开新建，不动已验收的删除链路；同样不设 `AcceptButton`、默认落在「取消」，回车不会误提交），用当前登录账号的 `LocalAccountStore.校验()` 原 salt 重算 PBKDF2 验密。成功后按 `client_id` 重新定位选中行，状态列回到「正常」。
+
+**审计**：新增 `practice_restore`（ok）与 `practice_restore_denied`（无权限 / 无会话 / 密码错），`target_type=practice_record`、`target_id=client_id`，actor 取当前会话；`detail` 复用 P1-2 的 `动作细节()`，只记段号 / 完成时间 / 原删除原因摘要，绝不记成绩数值、`raw_goal` 或密码。底层写审计自带 `try/catch`，失败绝不阻断操作或跟打。
 
 ## 编译
 

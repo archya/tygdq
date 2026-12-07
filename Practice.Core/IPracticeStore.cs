@@ -23,5 +23,10 @@ namespace TypingPractice.Core
         void RequestDelete(string clientId, string operatorAccountId, string reason);
         void ConfirmDelete(string clientId, string confirmedAtUtc);
         void CancelDelete(string clientId);
+
+        // P1-3：2 → 0 直接恢复为「正常」，并清空四个删除列。
+        // 只迁移 delete_state，不改任何成绩数值 —— 与「成绩 U 一律禁止」的定稿不冲突：
+        // 纠错仍然是软删 + 重打，恢复只是撤销一次删除决定，不是修改成绩。
+        void Restore(string clientId);
     }
 }
