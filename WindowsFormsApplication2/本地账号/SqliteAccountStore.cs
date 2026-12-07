@@ -306,6 +306,115 @@ VALUES
             }
         }
 
+        /// <summary>
+        /// P1-6 审计只读查看。一条固定参数化 SQL 覆盖全部可选过滤条件：
+        /// 参数为 NULL 即该条件不过滤，绝不按 UI 输入拼 WHERE，杜绝注入。
+        /// 排序用 rowid 而不是 event_id —— event_id 是 GUID，按它排序不是写入顺序。
+        /// </summary>
+        private const string 审计条件Sql = @"
+WHERE (@action IS NULL OR action = @action)
+  AND (@result IS NULL OR result = @result)
+  AND (@actor  IS NULL OR actor_account_id = @actor)
+  AND (@from   IS NULL OR occurred_at_utc >= @from)
+  AND (@kw IS NULL OR detail LIKE @kw ESCAPE '\' OR action LIKE @kw ESCAPE '\' OR target_id LIKE @kw ESCAPE '\')";
+
+        private const string 审计列Sql = @"
+SELECT event_id, occurred_at_utc, actor_account_id, actor_display_name,
+       action, target_type, target_id, detail, result, app_version
+FROM audit_log ";
+
+        private static string 转义Like(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            return s.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+        }
+
+        private static void 加审计参数(SQLiteCommand cmd, AuditLogQuery q)
+        {
+            加参(cmd, "@action", q.Action);
+            加参(cmd, "@result", q.Result);
+            加参(cmd, "@actor", q.ActorAccountId);
+            加参(cmd, "@from", q.FromUtc);
+            加参(cmd, "@kw", string.IsNullOrEmpty(q.Keyword)
+                ? null : "%" + 转义Like(q.Keyword) + "%");
+        }
+
+        /// <summary>
+        /// 只读查询一页审计。本连接额外开 PRAGMA query_only=ON：
+        /// 就算以后有人误改这里的 SQL，也不可能写库。
+        /// 过滤项取 audit_log 自身的 distinct（审计是快照，账号删了也能筛历史 actor）。
+        /// </summary>
+        public AuditLogPage 查询审计(AuditLogQuery q)
+        {
+            if (q == null) q = new AuditLogQuery();
+            int limit = q.Limit <= 0 ? 200 : (q.Limit > 500 ? 500 : q.Limit);
+            int offset = q.Offset < 0 ? 0 : q.Offset;
+            AuditLogPage page = new AuditLogPage();
+
+            using (SQLiteConnection c = 打开())
+            {
+                执行(c, "PRAGMA query_only=ON;");
+
+                using (SQLiteCommand cmd = new SQLiteCommand(
+                    "SELECT COUNT(*) FROM audit_log " + 审计条件Sql, c))
+                {
+                    加审计参数(cmd, q);
+                    page.Total = Convert.ToInt32(cmd.ExecuteScalar());
+                }
+
+                using (SQLiteCommand cmd = new SQLiteCommand(
+                    审计列Sql + 审计条件Sql + " ORDER BY rowid DESC LIMIT @limit OFFSET @offset", c))
+                {
+                    加审计参数(cmd, q);
+                    加参(cmd, "@limit", limit);
+                    加参(cmd, "@offset", offset);
+                    using (SQLiteDataReader rd = cmd.ExecuteReader())
+                    {
+                        while (rd.Read())
+                        {
+                            AuditLogRow r = new AuditLogRow();
+                            r.EventId = 取串(rd, "event_id");
+                            r.OccurredAtUtc = 取串(rd, "occurred_at_utc");
+                            r.ActorAccountId = 取串(rd, "actor_account_id");
+                            r.ActorDisplayName = 取串(rd, "actor_display_name");
+                            r.Action = 取串(rd, "action");
+                            r.TargetType = 取串(rd, "target_type");
+                            r.TargetId = 取串(rd, "target_id");
+                            r.Detail = 取串(rd, "detail");
+                            r.Result = 取串(rd, "result");
+                            r.AppVersion = 取串(rd, "app_version");
+                            page.Rows.Add(r);
+                        }
+                    }
+                }
+
+                using (SQLiteCommand cmd = new SQLiteCommand(
+                    "SELECT DISTINCT action FROM audit_log ORDER BY action", c))
+                using (SQLiteDataReader rd = cmd.ExecuteReader())
+                {
+                    while (rd.Read())
+                    {
+                        string a = 取串(rd, "action");
+                        if (!string.IsNullOrEmpty(a)) page.Actions.Add(a);
+                    }
+                }
+
+                using (SQLiteCommand cmd = new SQLiteCommand(
+                    "SELECT DISTINCT actor_account_id, actor_display_name FROM audit_log ORDER BY actor_account_id", c))
+                using (SQLiteDataReader rd = cmd.ExecuteReader())
+                {
+                    while (rd.Read())
+                    {
+                        AuditLogActor a = new AuditLogActor();
+                        a.Id = 取串(rd, "actor_account_id");
+                        a.Name = 取串(rd, "actor_display_name");
+                        page.Actors.Add(a);
+                    }
+                }
+            }
+            return page;
+        }
+
         /// <summary>审计 append-only：只 INSERT，不提供任何 UPDATE / DELETE 接口。</summary>
         public void 写审计(string action, string actorId, string actorName,
             string targetType, string targetId, string detail, string result)

@@ -6028,6 +6028,14 @@ namespace WindowsFormsApplication2
             };
             账号菜单.DropDownItems.Add(角色项);
 
+            // P1-6：审计日志只读窗口，同样只在管理员会话下可用。
+            ToolStripMenuItem 审计项 = new ToolStripMenuItem("审计日志...（仅管理员）");
+            审计项.Click += delegate(object s, EventArgs e)
+            {
+                using (AuditLogForm f = new AuditLogForm()) f.ShowDialog(this);
+            };
+            账号菜单.DropDownItems.Add(审计项);
+
             账号菜单.DropDownOpening += delegate(object s, EventArgs e)
             {
                 // P1-1a：带完整 account_id，避免「名为 guest 的账号」与内置访客在菜单里混淆。
@@ -6038,6 +6046,8 @@ namespace WindowsFormsApplication2
                 登出项.Enabled = !LocalAccountSession.IsGuest;
                 角色项.Enabled = LocalAccountSession.当前主体().IsAdmin
                     && !LocalAccountSession.当前主体().MustChangePassword;
+                // P1-6：审计日志与角色变更共用同一道管理员门槛；窗口内再判一次策略。
+                审计项.Enabled = 角色项.Enabled;
             };
 
             this.TSMI1.DropDownItems.Add(new ToolStripSeparator());

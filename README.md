@@ -53,7 +53,7 @@ v0.94.18
 
 权限收口（第 5 步）：登录窗口的账号栏改为**可选择 + 可手动输入**，下拉列表只列当前主体按 `AccessPolicy` 有权 `Read` 的账号名（访客为空、普通用户只有自己、管理员全部），不再为「认证前账号选择器」显式豁免列出全部账号；列表里没有的账号直接输入名称 + 密码即可登录 —— 这一步是**认证**而非授权，只暴露名称字符串，不把 salt / hash / role 交给 UI，名称必须精确匹配。成绩写入点不插策略检查（`Create` 恒放行，且 `IPracticeStore` 没有 `Update` 方法，「成绩 U 禁止」天然成立）；将来 P1 的历史成绩窗口一律通过 `练习成绩/PracticeQueryPolicy.生成()` 取查询条件，由 `AccessPolicy.ScopeOf()` 决定可见范围，UI 不自己拼 `account_id`。`PracticeQuery` 现在带 `Offset` 分页与 `IncludeDeleted`（默认仍只看 `delete_state<2`，置 true 才连已软删行一起返回），避免 P1 再改接口签名。
 
-审计全量接入（第 6 步）：`audit_log` append-only、只 INSERT，底层写入自带 `try/catch` 静默隔离（审计失败绝不阻断登录或跟打）。事件清单 = 已有的 `account_migrate` / `admin_bootstrap` / `account_create` / `account_delete(_denied)` / `password_change(_rejected)`，加上新增的三类会话事件 `account_login` / `account_switch` / `account_logout`，以及两类 `result=denied` 失败留痕 `login_failed` / `account_delete_password_failed`。**actor 必须是切换前的身份快照**：登录由 guest 发起（actor=guest、target=新账号）、切换由旧账号发起、登出由被登出账号发起；启动静默恢复**不记审计**，避免 append-only 表被每次启动刷屏。审计绝不记录密码明文、哈希或成绩原文；**成绩软删**已在 P1-2 接入（新增 `practice_delete_*` 四类事件），**恢复**已在 P1-3 接入（新增 `practice_restore` / `practice_restore_denied`），**导出**已在 P1-4 接入（新增 `practice_export` / `practice_export_denied`），**角色变更**已在 P1-5 接入（新增 `account_role_change` / `account_role_change_denied`），「审计查看 UI」仍留待后续 P1 步骤。
+审计全量接入（第 6 步）：`audit_log` append-only、只 INSERT，底层写入自带 `try/catch` 静默隔离（审计失败绝不阻断登录或跟打）。事件清单 = 已有的 `account_migrate` / `admin_bootstrap` / `account_create` / `account_delete(_denied)` / `password_change(_rejected)`，加上新增的三类会话事件 `account_login` / `account_switch` / `account_logout`，以及两类 `result=denied` 失败留痕 `login_failed` / `account_delete_password_failed`。**actor 必须是切换前的身份快照**：登录由 guest 发起（actor=guest、target=新账号）、切换由旧账号发起、登出由被登出账号发起；启动静默恢复**不记审计**，避免 append-only 表被每次启动刷屏。审计绝不记录密码明文、哈希或成绩原文；**成绩软删**已在 P1-2 接入（新增 `practice_delete_*` 四类事件），**恢复**已在 P1-3 接入（新增 `practice_restore` / `practice_restore_denied`），**导出**已在 P1-4 接入（新增 `practice_export` / `practice_export_denied`），**角色变更**已在 P1-5 接入（新增 `account_role_change` / `account_role_change_denied`），**审计查看 UI** 已在 P1-6 落地（只读窗口 + 过滤分页，打开 / 翻页 / 筛选均不写审计）；P1 阶段到此收口。
 
 ### P1-1 历史成绩窗口（1a / 1b 已交付）
 
@@ -81,7 +81,7 @@ v0.94.18
 
 ### P1-3 恢复与「显示已逻辑删除」开关（本步）
 
-**范围**：只做「恢复 + 显示开关」，补齐 P1-2 定稿时明确留的口子；统计 / 导出已在 P1-4 落地，角色变更已在 P1-5 落地，审计查看 UI 仍是后续增量。
+**范围**：只做「恢复 + 显示开关」，补齐 P1-2 定稿时明确留的口子；统计 / 导出已在 P1-4 落地，角色变更已在 P1-5 落地，审计查看 UI 已在 P1-6 落地，P1 阶段到此收口。
 
 **显示开关**：`HistoryForm` 顶部新增 `显示已逻辑删除（仅管理员）` 复选框，只有 `Principal.IsAdmin` 为真时可用；切换时把 `offset` 归零，避免换查询集合后落到空页。查询仍走 `PracticeQueryPolicy.生成()`：`IncludeDeleted` 原样透传到 `SqlitePracticeStore.Query`（默认带 `AND delete_state<2`，勾选后省略该条件），而 `AccountId` 仍由 `AccessPolicy.ScopeOf()` 覆盖，逐行再用 `Check(Read)` 兜一次 —— 即使手工传入 `IncludeDeleted=true` 也看不到别人的段。窗口层还把 `IncludeDeleted` 与 `IsAdmin` 相与，双重保险。开关是纯显示动作，不写库、不记审计；非管理员的状态栏会提示「仅管理员可用」。
 
@@ -116,6 +116,18 @@ v0.94.18
 **界面**：新增纯代码 `本地账号/RoleChangeForm.cs`，挂「菜单 → 本地账号 → 角色变更...（仅管理员）」，`DropDownOpening` 按 `当前主体().IsAdmin` 启用，窗口内再判一次；账号下拉按 `Check(Read)` 过滤、绑定账号对象并显示完整 `account_id`（避免同名混淆），只显示名称 / ID / 角色，不显示 salt / hash。与 P1-2 / P1-3 / P1-4 确认框同范式：**不设 `AcceptButton`、默认落在取消**。「角色无变化」与「降权最后一个管理员」先在 UI 禁用，Core 的 `Check(Grant)` 再兜一次；降权自己允许（Core 只禁最后一个 admin），但提交前额外二次确认并明确提示会失去管理员权限。
 
 **审计**：新增 `account_role_change`（ok）与 `account_role_change_denied`（仅权限拒绝与密码验证失败：无权限 / 无会话 / 最后一个 admin / 管理员密码错），`target_type=local_account`、`target_id=目标 account_id`，actor 取当前会话（不切换会话），`detail` 只记目标账号名与原→新角色，**绝不记密码、哈希或成绩数据**。参数无效、角色无变化、并发状态变化不是权限拒绝，由窗口 / store 直接抛出提示，不写审计；底层写审计自带 `try/catch`，失败绝不阻断账号操作。
+
+### P1-6 审计查看 UI（本步，P1 收口）
+
+**范围**：给已定稿的 `ResourceKind.AuditLog` / `Operation.Read` 判定接上唯一对外读取接口与只读界面；不改 `AccessPolicy`、不动 Designer、不碰成绩表，不提供审计导出 / 修改 / 删除。
+
+**权限双层**：菜单「本地账号 → 审计日志...（仅管理员）」在 `DropDownOpening` 按 `IsAdmin && !MustChangePassword` 启用（与角色变更同一道门槛）；窗口构造函数再调 `AccessPolicy.Check(当前主体(), AuditLog, Read, null, false, false)`，被拒时**不查库**、禁用全部控件、只在状态栏显示原因。打开窗口**不记审计** —— 查看动作不该把 append-only 表刷屏。
+
+**存储层**：`SqliteAccountStore.查询审计(AuditLogQuery)` 是唯一读取入口，返回 `AuditLogPage`（总数 + 当前页 + 动作 / 操作者下拉项）。连接上开 `PRAGMA query_only=ON`，方法内只有 `SELECT`；WHERE 是**一条固定参数化 SQL**，条件为 NULL 即不过滤（动作 / 结果 / 操作者 / UTC 下界 / 详情关键词），关键词 LIKE 先转义 `% _ \` 再拼 `%…%`，杜绝按 UI 输入拼 SQL。排序用 `ORDER BY rowid DESC`（`event_id` 是 GUID，不是写入顺序），`LIMIT @limit OFFSET @offset` 分页，每页 200、上限 500。下拉项取 `audit_log` 自身的 `DISTINCT`，**不回查账号表** —— 审计里的 actor 是快照，账号删除后仍可筛出历史记录。
+
+**界面**：新增纯代码 `本地账号/AuditLogForm.cs` + `AuditLogModels.cs`（POCO）。8 列只读表格（时间按 UTC 还原本地、动作、结果、操作者、目标类型、目标 ID、详情、版本），底部详情区给出完整 `account_id` / `event_id` / UTC 与详情原文；过滤栏支持动作、结果、时间（全部 / 今天 / 近 7 天 / 近 30 天）、操作者、详情包含，另有查询 / 重置 / 上一页 / 下一页 / 刷新。查询异常只在状态栏提示，不弹框、不影响跟打。查询只取审计表 10 列，**绝不读取 salt / hash / 成绩原文**。
+
+**审计**：无新增事件类型 —— 查看、翻页、筛选都是纯读动作，不写 `audit_log`；`audit_log` 仍保持 append-only，只由既有账号 / 成绩 / 导出 / 角色操作写入。
 
 ## 编译
 

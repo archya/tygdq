@@ -215,6 +215,10 @@
     <Compile Include="本地账号\RoleChangeForm.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="本地账号\AuditLogModels.cs" />
+    <Compile Include="本地账号\AuditLogForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="本地账号\LocalAccountSession.cs" />
     <Compile Include="本地账号\LocalLoginForm.cs">
       <SubType>Form</SubType>
