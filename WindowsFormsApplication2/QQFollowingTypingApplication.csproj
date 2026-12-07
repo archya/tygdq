@@ -206,6 +206,9 @@
     <Compile Include="..\Practice.Core\AccessPolicy.cs">
       <Link>Core\AccessPolicy.cs</Link>
     </Compile>
+    <Compile Include="..\Practice.Core\PracticeStatistics.cs">
+      <Link>Core\PracticeStatistics.cs</Link>
+    </Compile>
     <Compile Include="本地账号\LocalAccountStore.cs" />
     <Compile Include="本地账号\SqliteAccountStore.cs" />
     <Compile Include="本地账号\SetPasswordForm.cs" />
@@ -223,6 +226,13 @@
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="练习成绩\RestoreActionForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="练习成绩\PracticeExport.cs" />
+    <Compile Include="练习成绩\StatisticsForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="练习成绩\ExportActionForm.cs">
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="发文重写\SendTextStatic.cs">

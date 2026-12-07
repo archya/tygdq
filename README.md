@@ -53,7 +53,7 @@ v0.94.18
 
 权限收口（第 5 步）：登录窗口的账号栏改为**可选择 + 可手动输入**，下拉列表只列当前主体按 `AccessPolicy` 有权 `Read` 的账号名（访客为空、普通用户只有自己、管理员全部），不再为「认证前账号选择器」显式豁免列出全部账号；列表里没有的账号直接输入名称 + 密码即可登录 —— 这一步是**认证**而非授权，只暴露名称字符串，不把 salt / hash / role 交给 UI，名称必须精确匹配。成绩写入点不插策略检查（`Create` 恒放行，且 `IPracticeStore` 没有 `Update` 方法，「成绩 U 禁止」天然成立）；将来 P1 的历史成绩窗口一律通过 `练习成绩/PracticeQueryPolicy.生成()` 取查询条件，由 `AccessPolicy.ScopeOf()` 决定可见范围，UI 不自己拼 `account_id`。`PracticeQuery` 现在带 `Offset` 分页与 `IncludeDeleted`（默认仍只看 `delete_state<2`，置 true 才连已软删行一起返回），避免 P1 再改接口签名。
 
-审计全量接入（第 6 步）：`audit_log` append-only、只 INSERT，底层写入自带 `try/catch` 静默隔离（审计失败绝不阻断登录或跟打）。事件清单 = 已有的 `account_migrate` / `admin_bootstrap` / `account_create` / `account_delete(_denied)` / `password_change(_rejected)`，加上新增的三类会话事件 `account_login` / `account_switch` / `account_logout`，以及两类 `result=denied` 失败留痕 `login_failed` / `account_delete_password_failed`。**actor 必须是切换前的身份快照**：登录由 guest 发起（actor=guest、target=新账号）、切换由旧账号发起、登出由被登出账号发起；启动静默恢复**不记审计**，避免 append-only 表被每次启动刷屏。审计绝不记录密码明文、哈希或成绩原文；**成绩软删**已在 P1-2 接入（新增 `practice_delete_*` 四类事件），**恢复**已在 P1-3 接入（新增 `practice_restore` / `practice_restore_denied`），「导出」「角色变更」「审计查看 UI」仍留待后续 P1 步骤。
+审计全量接入（第 6 步）：`audit_log` append-only、只 INSERT，底层写入自带 `try/catch` 静默隔离（审计失败绝不阻断登录或跟打）。事件清单 = 已有的 `account_migrate` / `admin_bootstrap` / `account_create` / `account_delete(_denied)` / `password_change(_rejected)`，加上新增的三类会话事件 `account_login` / `account_switch` / `account_logout`，以及两类 `result=denied` 失败留痕 `login_failed` / `account_delete_password_failed`。**actor 必须是切换前的身份快照**：登录由 guest 发起（actor=guest、target=新账号）、切换由旧账号发起、登出由被登出账号发起；启动静默恢复**不记审计**，避免 append-only 表被每次启动刷屏。审计绝不记录密码明文、哈希或成绩原文；**成绩软删**已在 P1-2 接入（新增 `practice_delete_*` 四类事件），**恢复**已在 P1-3 接入（新增 `practice_restore` / `practice_restore_denied`），**导出**已在 P1-4 接入（新增 `practice_export` / `practice_export_denied`），「角色变更」「审计查看 UI」仍留待后续 P1 步骤。
 
 ### P1-1 历史成绩窗口（1a / 1b 已交付）
 
@@ -81,7 +81,7 @@ v0.94.18
 
 ### P1-3 恢复与「显示已逻辑删除」开关（本步）
 
-**范围**：只做「恢复 + 显示开关」，补齐 P1-2 定稿时明确留的口子；导出 / 角色变更 / 审计查看 UI 仍是各自独立的后续增量。
+**范围**：只做「恢复 + 显示开关」，补齐 P1-2 定稿时明确留的口子；统计 / 导出已在 P1-4 落地，角色变更 / 审计查看 UI 仍是各自独立的后续增量。
 
 **显示开关**：`HistoryForm` 顶部新增 `显示已逻辑删除（仅管理员）` 复选框，只有 `Principal.IsAdmin` 为真时可用；切换时把 `offset` 归零，避免换查询集合后落到空页。查询仍走 `PracticeQueryPolicy.生成()`：`IncludeDeleted` 原样透传到 `SqlitePracticeStore.Query`（默认带 `AND delete_state<2`，勾选后省略该条件），而 `AccountId` 仍由 `AccessPolicy.ScopeOf()` 覆盖，逐行再用 `Check(Read)` 兜一次 —— 即使手工传入 `IncludeDeleted=true` 也看不到别人的段。窗口层还把 `IncludeDeleted` 与 `IsAdmin` 相与，双重保险。开关是纯显示动作，不写库、不记审计；非管理员的状态栏会提示「仅管理员可用」。
 
@@ -90,6 +90,20 @@ v0.94.18
 **按钮与密码**：`state=2` 的行只启用「恢复该段」，三个删除按钮全灰；点击先过 `AccessPolicy.Check(Restore)`（Core 已定稿：仅 admin + `AllowWithReauth`），再弹纯代码 `练习成绩/RestoreActionForm.cs`（显示段概要 + 原删除原因 + 当前管理员密码，与 P1-2 的 `DeleteActionForm` 分开新建，不动已验收的删除链路；同样不设 `AcceptButton`、默认落在「取消」，回车不会误提交），用当前登录账号的 `LocalAccountStore.校验()` 原 salt 重算 PBKDF2 验密。成功后按 `client_id` 重新定位选中行，状态列回到「正常」。
 
 **审计**：新增 `practice_restore`（ok）与 `practice_restore_denied`（无权限 / 无会话 / 密码错），`target_type=practice_record`、`target_id=client_id`，actor 取当前会话；`detail` 复用 P1-2 的 `动作细节()`，只记段号 / 完成时间 / 原删除原因摘要，绝不记成绩数值、`raw_goal` 或密码。底层写审计自带 `try/catch`，失败绝不阻断操作或跟打。
+
+### P1-4 统计与导出（本步）
+
+**范围**：统计窗口 + CSV 导出，共用一次「可见范围全量」读取；不碰软删 / 恢复链路、不改 `AccessPolicy` 判定、不动 Designer。统计计算放 `Practice.Core/PracticeStatistics.cs`（纯计算 POCO，零平台类型，MAUI / Avalonia 可直接复用），文件 IO 与 CSV 序列化留在平台层 `练习成绩/PracticeExport.cs`。
+
+**取全量**：`SqlitePracticeStore.Query` 固定 `ORDER BY id DESC LIMIT @limit OFFSET @offset`（缺省 500），因此 `PracticeExport.取全量()` 循环分页 `Offset += 500` 直到返回不足一页，最多 200 页（10 万段）防止死循环。查询条件一律由 `PracticeQueryPolicy.生成()` 产出（`ScopeOf()` 覆盖 `AccountId`），再逐行用 `AccessPolicy.Check(PracticeRecord, Export)` 兜一次；**固定 `IncludeDeleted=false`**，不受窗口「显示已逻辑删除」开关影响，`state=2` 永不进入统计或 CSV，`state=1` 会查出并在 CSV 里标注删除状态。
+
+**权限**：导出先过 `AccessPolicy.Check(ResourceKind.Export, Operation.Export)` 总门槛 —— admin = `AllowWithReauth`（弹 `练习成绩/ExportActionForm.cs` 验当前管理员密码，仿 P1-2 / P1-3 范式，不设 `AcceptButton`、默认落在取消）、普通用户 / 访客 = `Allow`（免验密，但逐行判定仍限定为自己的段 / guest 段）；`must_change_password` 的主体被总门槛拦下。统计是纯内存展示，**不验密、不记审计**（与 P1-3 显示开关一致）。
+
+**统计口径**：`PracticeStatistics.计算()` 汇总段数 / 总字数 / 总键数 / 总用时 / 总打词 / 总回改 / 总退格 / 总错字 / 重打段数 / 待确认删除段数；速度、击键、码长**按段简单平均**（与屏幕成绩列同口径，不加权）并给出最快 / 最慢；按 `stat_date` 升序分组展示。`练习成绩/StatisticsForm.cs` 为纯代码只读窗口，只做格式化，不写库。
+
+**CSV**：UTF-8 with BOM（Excel 直接打开中文不乱码）、逗号分隔、字段含 `,` / `"` / 回车 / 换行时双引号包裹并把内部 `"` 写成 `""`、行尾 `\r\n`、数字用 `InvariantCulture`。26 个结构化列，含完整 `account_id` / `client_id` / 身份标识 / 删除状态；**不导出 `raw_goal`（实测恒空、可能含 QQ 号 / 群名）与 `detail_json`（JSON 内嵌逗号引号）**。落盘走 `SaveFileDialog`（默认「我的文档」、文件名 `添雨跟打器_成绩_yyyyMMdd_HHmmss.csv`），先在内存拼完整文本再一次 `File.WriteAllText`，写失败不留半成品。CSV 属本地个人数据，请自行保管。
+
+**审计**：新增 `practice_export`（ok）与 `practice_export_denied`（无权限 / 无会话 / 密码错 / 写文件失败），`target_type=practice_export`、`target_id=文件名`，`detail` 只记可见范围、行数、日期跨度、文件名，**绝不记成绩数值、成绩全文、密码或完整路径**；保存对话框取消不记审计。所有异常只在历史成绩窗口状态栏提示，不弹框、不影响跟打。
 
 ## 编译
 

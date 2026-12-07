@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
+using System.IO;
 using System.Text;
 using System.Windows.Forms;
 using TypingPractice.Core;
@@ -29,6 +30,10 @@ namespace WindowsFormsApplication2.练习成绩
     ///    先过 AccessPolicy.Check(Restore)（仅 admin + RequiresReauth），
     ///    弹 RestoreActionForm 验当前管理员密码，再调 IPracticeStore.Restore。
     ///    审计 practice_restore / practice_restore_denied；开关本身纯显示、不记审计。
+    /// 6) P1-4 统计 / 导出共用 PracticeExport.取全量()：循环分页 + ScopeOf 覆盖 +
+    ///    逐行 Check(PracticeRecord, Export) 兜底；固定 IncludeDeleted=false，不受显示开关影响。
+    ///    统计是纯内存展示（不验密、不记审计），导出先过 Check(ResourceKind.Export)
+    ///    总门槛、admin 消费 RequiresReauth 验密，再写 CSV + practice_export(_denied) 审计。
     /// </summary>
     public sealed class HistoryForm : Form
     {
@@ -53,6 +58,8 @@ namespace WindowsFormsApplication2.练习成绩
         private readonly Button 撤销申请 = new Button();
         private readonly Button 恢复 = new Button();
         private readonly CheckBox 显示已删除 = new CheckBox();
+        private readonly Button 统计 = new Button();
+        private readonly Button 导出 = new Button();
 
         private IList<PracticeRecord> 当前页 = new List<PracticeRecord>();
         private int offset = 0;
@@ -63,14 +70,16 @@ namespace WindowsFormsApplication2.练习成绩
             this.Text = "历史成绩";
             this.StartPosition = FormStartPosition.CenterParent;
             this.Size = new Size(1180, 720);
-            this.MinimumSize = new Size(900, 520);
+            // P1-4：顶部新增「统计」「导出」两个按钮（最右到 x=1054），
+            // 最小宽度提到 1080，避免缩小窗口后按钮被裁掉。
+            this.MinimumSize = new Size(1080, 520);
             this.ShowIcon = false;
 
             Panel 顶部 = new Panel();
             顶部.Dock = DockStyle.Top;
             顶部.Height = 78;
 
-            说明.Text = "两阶段软删除：申请 → 待确认删除（可撤销）→ 确认删除（需密码，从列表移除）；管理员可勾选「显示已逻辑删除」并恢复该段；可见范围由当前登录身份决定。";
+            说明.Text = "两阶段软删除：申请 → 待确认删除（可撤销）→ 确认删除（需密码，从列表移除）；管理员可勾选「显示已逻辑删除」并恢复该段；统计 / 导出按当前可见范围全量计算，不含已逻辑删除段。";
             说明.Location = new Point(12, 10);
             说明.AutoSize = true;
 
@@ -130,9 +139,19 @@ namespace WindowsFormsApplication2.练习成绩
                 载入();
             };
 
+            统计.Text = "统计";
+            统计.Location = new Point(880, 54);
+            统计.Size = new Size(80, 24);
+            统计.Click += delegate(object s, EventArgs e) { 统计点击(); };
+
+            导出.Text = "导出 CSV";
+            导出.Location = new Point(966, 54);
+            导出.Size = new Size(88, 24);
+            导出.Click += delegate(object s, EventArgs e) { 导出点击(); };
+
             顶部.Controls.AddRange(new Control[] {
                 说明, 状态, 上一页, 下一页, 刷新, 申请删除, 确认删除, 撤销申请,
-                恢复, 显示已删除 });
+                恢复, 显示已删除, 统计, 导出 });
 
             grid.Dock = DockStyle.Fill;
             grid.ReadOnly = true;
@@ -598,6 +617,117 @@ namespace WindowsFormsApplication2.练习成绩
                     状态.Text = "已恢复该段（状态回到正常，四个删除列已清空） | " + 状态.Text;
                 }
                 catch (Exception ex) { 结果提示("恢复未完成：" + ex.Message); }
+            }
+        }
+
+        // ===== P1-4：统计 / 导出（共用一次可见范围全量读取）=====
+
+        /// <summary>
+        /// 导出的 target 是文件而不是某一段，单独写一个审计入口；
+        /// detail 只记范围 / 行数 / 日期跨度 / 文件名，绝不记成绩数值或完整路径。
+        /// </summary>
+        private static void 写导出审计(string action, string 文件名, string detail, string result)
+        {
+            LocalAccountStore 账号库 = LocalAccountSession.Store;
+            if (账号库 == null) return;
+            账号库.写审计事件(action, "practice_export", 文件名, detail, result,
+                string.IsNullOrEmpty(LocalAccountSession.CurrentAccountId)
+                    ? LocalAccountStore.访客Id : LocalAccountSession.CurrentAccountId,
+                string.IsNullOrEmpty(LocalAccountSession.CurrentDisplayName)
+                    ? "访客" : LocalAccountSession.CurrentDisplayName);
+        }
+
+        /// <summary>纯内存展示：不验密、不记审计；范围仍由取全量() 的策略与逐行判定保证。</summary>
+        private void 统计点击()
+        {
+            Principal 主体 = LocalAccountSession.当前主体();
+            try
+            {
+                IReadOnlyList<PracticeRecord> 全部 = PracticeExport.取全量(store, 主体);
+                PracticeStatisticsResult 结果 = PracticeStatistics.计算(全部);
+                using (StatisticsForm f = new StatisticsForm(结果, PracticeExport.范围文本(主体)))
+                    f.ShowDialog(this);
+            }
+            catch (Exception ex) { 结果提示("统计未完成：" + ex.Message); }
+        }
+
+        /// <summary>
+        /// 总门槛 Check(ResourceKind.Export)：admin = AllowWithReauth（验当前管理员密码），
+        /// 普通用户 / 访客 = Allow（免验密，但逐行 Check(PracticeRecord, Export) 仍限定范围）。
+        /// 保存对话框取消不记审计；写文件失败按 denied 留痕且不留半成品文件。
+        /// </summary>
+        private void 导出点击()
+        {
+            Principal 主体 = LocalAccountSession.当前主体();
+            Decision d = AccessPolicy.Check(主体, ResourceKind.Export,
+                Operation.Export, null, false, false);
+            if (!d.Allowed)
+            {
+                写导出审计("practice_export_denied", "", "导出被拒：" + d.Reason, "denied");
+                结果提示("不能导出成绩：" + d.Reason);
+                return;
+            }
+
+            IReadOnlyList<PracticeRecord> 全部;
+            try { 全部 = PracticeExport.取全量(store, 主体); }
+            catch (Exception ex) { 结果提示("读取成绩失败：" + ex.Message); return; }
+
+            string 细节 = PracticeExport.审计细节(主体, 全部);
+            LocalAccountStore 账号库 = LocalAccountSession.Store;
+            if (d.RequiresReauth)
+            {
+                LocalAccount 我 = 账号库 == null ? null
+                    : 账号库.按Id查找(LocalAccountSession.CurrentAccountId);
+                if (我 == null || 账号库 == null)
+                {
+                    写导出审计("practice_export_denied", "",
+                        "导出被拒：当前会话没有可验证的管理员账号", "denied");
+                    结果提示("请先登录管理员账号，再导出成绩。");
+                    return;
+                }
+                using (ExportActionForm f = new ExportActionForm(
+                    "可见范围：" + PracticeExport.范围文本(主体) + "\r\n"
+                    + 细节 + "\r\n"
+                    + "当前管理员：" + 空(LocalAccountSession.CurrentDisplayName)))
+                {
+                    if (f.ShowDialog(this) != DialogResult.OK) return;
+                    if (!账号库.校验(我, f.密码))
+                    {
+                        写导出审计("practice_export_denied", "",
+                            "导出时密码验证失败（" + 我.Name + "）", "denied");
+                        结果提示("密码不正确，未导出成绩。");
+                        return;
+                    }
+                }
+            }
+
+            using (SaveFileDialog sd = new SaveFileDialog())
+            {
+                sd.Title = "导出成绩明细（CSV）";
+                sd.Filter = "CSV 文件 (*.csv)|*.csv|所有文件 (*.*)|*.*";
+                sd.FileName = "添雨跟打器_成绩_"
+                    + DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + ".csv";
+                sd.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                sd.OverwritePrompt = true;
+                sd.CheckPathExists = true;
+                if (sd.ShowDialog(this) != DialogResult.OK) return; // 取消不记审计
+
+                string 文件 = Path.GetFileName(sd.FileName);
+                try
+                {
+                    string csv = PracticeExport.生成Csv(全部);
+                    PracticeExport.写文件(sd.FileName, csv);
+                    写导出审计("practice_export", 文件, 细节 + "；文件=" + 文件, "ok");
+                    结果提示("已导出 " + 全部.Count.ToString(CultureInfo.InvariantCulture)
+                        + " 段到：" + sd.FileName
+                        + "（UTF-8 BOM，Excel 可直接打开；不含已逻辑删除段）");
+                }
+                catch (Exception ex)
+                {
+                    写导出审计("practice_export_denied", 文件,
+                        "写文件失败：" + 摘要(ex.Message, 80), "denied");
+                    结果提示("导出未完成：" + ex.Message);
+                }
             }
         }
 
