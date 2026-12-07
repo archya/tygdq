@@ -80,6 +80,41 @@ namespace WindowsFormsApplication2.本地账号
             return null;
         }
 
+        /// <summary>
+        /// P0.5 第 5 步：认证用途的按名查找。登录窗口允许手动输入账号名，
+        /// 这是「验证明文密码」而不是「浏览他人账号」，因此不走账号 Read 策略；
+        /// 返回的完整对象只在本进程内供 校验() / 删除() 做 step-up。
+        /// 名称必须精确匹配，输错只会得到 null，不会枚举出账号。
+        /// </summary>
+        public LocalAccount 按名称查找(string 名称)
+        {
+            if (名称 == null) return null;
+            名称 = 名称.Trim();
+            foreach (LocalAccount a in 列表)
+                if (a.Name == 名称) return a;
+            return null;
+        }
+
+        /// <summary>
+        /// P0.5 第 5 步：登录窗口下拉列表只暴露当前主体有权 Read 的账号名。
+        /// 不再为「认证前账号选择器」显式豁免列出全部账号：访客看到空列表、
+        /// 普通用户只看到自己、管理员看到全部；看不到的账号可手动输入名称登录。
+        /// 只返回名称字符串，UI 拿不到 salt / hash / role。
+        /// </summary>
+        public IList<string> 可见账号名称()
+        {
+            List<string> 名称 = new List<string>();
+            Principal actor = 当前主体();
+            int 管理员数 = db.管理员数量();
+            foreach (LocalAccount a in 列表)
+            {
+                Decision d = AccessPolicy.Check(actor, ResourceKind.Account, Operation.Read,
+                    a.Id, a.Role == Roles.Admin, a.Role == Roles.Admin && 管理员数 <= 1);
+                if (d.Allowed) 名称.Add(a.Name);
+            }
+            return 名称;
+        }
+
         public bool 校验(LocalAccount a, string 密码)
         {
             if (a == null || string.IsNullOrEmpty(a.Salt) || string.IsNullOrEmpty(a.Hash)) return false;
@@ -226,8 +261,11 @@ namespace WindowsFormsApplication2.本地账号
             return db.管理员数量() <= 1;
         }
 
-        /// <summary>把平台层会话翻译成 Core 的纯逻辑主体，供 AccessPolicy 兜底判定。</summary>
-        private Principal 当前主体(LocalAccount 已验证 = null)
+        /// <summary>
+        /// 把平台层会话翻译成 Core 的纯逻辑主体，供 AccessPolicy 兜底判定、
+        /// 可见账号列表与查询策略共用。P0.5 第 5 步起公开给会话层调用。
+        /// </summary>
+        public Principal 当前主体(LocalAccount 已验证 = null)
         {
             // 登录窗口用密码框验证了目标账号，等价于 step-up 后以该账号身份操作：
             // 保持 P0a 已验收的「访客也能凭本人密码删账号」不回归，同时仍受策略约束。

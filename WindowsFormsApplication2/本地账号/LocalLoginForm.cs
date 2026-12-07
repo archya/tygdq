@@ -7,6 +7,8 @@ namespace WindowsFormsApplication2.本地账号
     /// <summary>
     /// 纯代码构建的登录窗口，不写 Designer，避免与设计器生成文件冲突。
     /// 「访客继续」和「取消」都不改动现有启动体验。
+    /// P0.5 第 5 步：账号栏改为「可选择 + 可手动输入」；下拉列表只列当前主体
+    /// 按 AccessPolicy 有权 Read 的账号名，看不到的账号可直接输入名称 + 密码登录。
     /// </summary>
     public sealed class LocalLoginForm : Form
     {
@@ -33,10 +35,10 @@ namespace WindowsFormsApplication2.本地账号
             this.ClientSize = new Size(340, 330);
             this.Font = new Font("微软雅黑", 9F);
 
-            Label l1 = new Label { Text = "已有账号", Location = new Point(16, 14), AutoSize = true };
+            Label l1 = new Label { Text = "账号（可选择或直接输入名称）", Location = new Point(16, 14), AutoSize = true };
             cboAccounts.Location = new Point(16, 34);
             cboAccounts.Size = new Size(308, 24);
-            cboAccounts.DropDownStyle = ComboBoxStyle.DropDownList;
+            cboAccounts.DropDownStyle = ComboBoxStyle.DropDown;
 
             Label l2 = new Label { Text = "密码", Location = new Point(16, 66), AutoSize = true };
             txtPassword.Location = new Point(16, 86);
@@ -97,31 +99,54 @@ namespace WindowsFormsApplication2.本地账号
             this.AcceptButton = btnLogin;
             this.CancelButton = btnCancel;
             cboAccounts.SelectedIndexChanged += delegate(object s, EventArgs e) { 更新删除按钮(); };
+            // 可编辑下拉：手动输入名称时也要实时刷新「删除」按钮的可用状态。
+            cboAccounts.TextChanged += delegate(object s, EventArgs e) { 更新删除按钮(); };
 
             载入账号();
         }
 
+        /// <summary>
+        /// P0.5 第 5 步：下拉项只是账号名字符串，UI 拿不到 salt / hash / role。
+        /// 列表由 LocalAccountStore.可见账号名称() 按 AccessPolicy 过滤，
+        /// 不再为「认证前账号选择器」显式豁免列出全部账号；
+        /// 列表里没有的账号可直接手动输入名称登录，因此不会死锁。
+        /// </summary>
         private void 载入账号()
         {
             LocalAccountStore store = LocalAccountSession.Store;
+            cboAccounts.Text = "";
             cboAccounts.Items.Clear();
+            string 当前名称 = "";
             if (store != null)
-                foreach (LocalAccount a in store.Accounts) cboAccounts.Items.Add(a);
-            cboAccounts.DisplayMember = "Name";
-            if (cboAccounts.Items.Count > 0)
             {
-                cboAccounts.SelectedIndex = 0;
-                for (int i = 0; i < cboAccounts.Items.Count; i++)
+                foreach (string n in store.可见账号名称()) cboAccounts.Items.Add(n);
+                LocalAccount 当前 = store.按Id查找(LocalAccountSession.CurrentAccountId);
+                if (当前 != null) 当前名称 = 当前.Name;
+            }
+            for (int i = 0; i < cboAccounts.Items.Count; i++)
+            {
+                if ((string)cboAccounts.Items[i] == 当前名称)
                 {
-                    if (((LocalAccount)cboAccounts.Items[i]).Id == LocalAccountSession.CurrentAccountId)
-                    {
-                        cboAccounts.SelectedIndex = i;
-                        break;
-                    }
+                    cboAccounts.SelectedIndex = i;
+                    break;
                 }
             }
-            btnLogin.Enabled = cboAccounts.Items.Count > 0;
+            // 允许手动输入登录：即使列表为空（访客）也保持「登录」可用。
+            btnLogin.Enabled = store != null;
             更新删除按钮();
+        }
+
+        /// <summary>
+        /// 把下拉选中项或手动输入的名称解析成账号对象。
+        /// 这是「验证明文密码」而不是「浏览他人账号」，因此不走账号 Read 策略；
+        /// 名称必须精确匹配，输错只会提示不存在，不会枚举账号。
+        /// </summary>
+        private LocalAccount 解析账号()
+        {
+            string 名称 = cboAccounts.Text == null ? "" : cboAccounts.Text.Trim();
+            if (名称.Length == 0) return null;
+            LocalAccountStore store = LocalAccountSession.Store;
+            return store == null ? null : store.按名称查找(名称);
         }
 
         /// <summary>
@@ -130,17 +155,18 @@ namespace WindowsFormsApplication2.本地账号
         /// </summary>
         private void 更新删除按钮()
         {
-            LocalAccount a = cboAccounts.SelectedItem as LocalAccount;
+            LocalAccount a = 解析账号();
             LocalAccountStore store = LocalAccountSession.Store;
-            btnDelete.Enabled = a != null && (store == null || !store.是最后一个管理员(a));
+            btnDelete.Enabled = a != null && store != null && !store.是最后一个管理员(a);
         }
 
         private void 登录点击(object sender, EventArgs e)
         {
-            LocalAccount a = cboAccounts.SelectedItem as LocalAccount;
+            LocalAccount a = 解析账号();
             if (a == null)
             {
-                MessageBox.Show(this, "请先选择账号，或在下方新建。", "本地账号");
+                MessageBox.Show(this, "请输入或选择账号名称，或在下方新建。", "本地账号");
+                cboAccounts.Focus();
                 return;
             }
             LocalAccountStore store = LocalAccountSession.Store;
@@ -186,10 +212,11 @@ namespace WindowsFormsApplication2.本地账号
         /// </summary>
         private void 删除点击(object sender, EventArgs e)
         {
-            LocalAccount a = cboAccounts.SelectedItem as LocalAccount;
+            LocalAccount a = 解析账号();
             if (a == null)
             {
-                MessageBox.Show(this, "请先选择要删除的账号。", "本地账号");
+                MessageBox.Show(this, "请输入或选择要删除的账号名称。", "本地账号");
+                cboAccounts.Focus();
                 return;
             }
             LocalAccountStore store = LocalAccountSession.Store;

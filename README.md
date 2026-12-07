@@ -51,6 +51,8 @@ v0.94.18
 
 管理员引导只在首次或迁移后触发：无任何 `admin` 权限用户时，若已有名为 `admin` 但无权限的账号就提升它（**保留原密码、不弹设密框**），否则创建初始密码为用户名 `admin` 的账号并**立刻弹出一次强制设密框**。新密码若仍是初始密码则继续弹（撞库判定用原 salt 重算明文，不能比两个 hash 字符串，因为改密会换新 salt）。设密框不可取消、不可关闭；强杀进程后 `must_change_password` 仍在 db 里，下次启动继续弹。这是启动不弹框原则的唯一例外，且只发生一次。UI 层禁用最后一个 admin 的删除按钮，store 里再用 `AccessPolicy` 兜底拦一次，所以不会出现「删了又自动冒出来」。审计日志在 P1 之前全量接入。
 
+权限收口（第 5 步）：登录窗口的账号栏改为**可选择 + 可手动输入**，下拉列表只列当前主体按 `AccessPolicy` 有权 `Read` 的账号名（访客为空、普通用户只有自己、管理员全部），不再为「认证前账号选择器」显式豁免列出全部账号；列表里没有的账号直接输入名称 + 密码即可登录 —— 这一步是**认证**而非授权，只暴露名称字符串，不把 salt / hash / role 交给 UI，名称必须精确匹配。成绩写入点不插策略检查（`Create` 恒放行，且 `IPracticeStore` 没有 `Update` 方法，「成绩 U 禁止」天然成立）；将来 P1 的历史成绩窗口一律通过 `练习成绩/PracticeQueryPolicy.生成()` 取查询条件，由 `AccessPolicy.ScopeOf()` 决定可见范围，UI 不自己拼 `account_id`。`PracticeQuery` 现在带 `Offset` 分页与 `IncludeDeleted`（默认仍只看 `delete_state<2`，置 true 才连已软删行一起返回），避免 P1 再改接口签名。
+
 表结构要点：39 列，`client_id UNIQUE`；速度 / 击键 / 码长等派生值与字数 / 键数 / 用时等原始量双存，口径变化后可用 SQL 重算；`stat_date` 按完成时刻的 UTC 加偏移还原的本地日历日归属；`raw_goal` 存成绩全文（可能含 QQ 号 / 群名），`detail_json` 另存本段 13 列原始文本 —— 因为原程序只在生成发文文本时才刷新 `Glob.theLastGoal`，它不一定属于本段，原始行才是必定新鲜、可回溯的屏幕证据。
 
 删除确认采用**两阶段软删除**：`delete_state` 0 正常 / 1 待确认 / 2 已逻辑删除，另有 `delete_requested_at_utc / delete_confirmed_at_utc / delete_operator / delete_reason`。`IPracticeStore` 预留 `RequestDelete / ConfirmDelete / CancelDelete`（纯字符串，Core 零平台类型）；`Query` 只返回 `< 2`，不做物理 DELETE，可按 `client_id` 恢复。将来做同步时 `delete_state=2` 应发 tombstone 而非成绩正文，否则远端会把已删记录同步回来。软删除不抹除明文：要真正抹掉需物理 DELETE + VACUUM，与「可恢复」二选一。

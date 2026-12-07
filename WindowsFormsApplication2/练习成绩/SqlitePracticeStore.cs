@@ -194,7 +194,10 @@ INSERT INTO practice (
             }
         }
 
-        /// <summary>只返回未逻辑删除的记录；P1 的历史成绩窗口会用到。</summary>
+        /// <summary>
+        /// 默认只返回未逻辑删除的记录；IncludeDeleted=true 时连 state=2 一起返回。
+        /// P0.5 第 5 步：补 Limit/Offset 分页，避免 P1 的历史成绩窗口再改接口签名。
+        /// </summary>
         public IReadOnlyList<PracticeRecord> Query(PracticeQuery q)
         {
             List<PracticeRecord> 结果 = new List<PracticeRecord>();
@@ -202,7 +205,8 @@ INSERT INTO practice (
             using (SQLiteConnection c = 打开())
             using (SQLiteCommand cmd = new SQLiteCommand("", c))
             {
-                StringBuilder sb = new StringBuilder("SELECT * FROM practice WHERE delete_state < 2");
+                StringBuilder sb = new StringBuilder("SELECT * FROM practice WHERE 1=1");
+                if (q == null || !q.IncludeDeleted) sb.Append(" AND delete_state < 2");
                 if (q != null)
                 {
                     if (!string.IsNullOrEmpty(q.AccountId))
@@ -221,8 +225,9 @@ INSERT INTO practice (
                         加参(cmd, "@to_date", q.ToStatDate);
                     }
                 }
-                sb.Append(" ORDER BY id DESC LIMIT @limit");
+                sb.Append(" ORDER BY id DESC LIMIT @limit OFFSET @offset");
                 加参(cmd, "@limit", q == null || q.Limit <= 0 ? 500 : q.Limit);
+                加参(cmd, "@offset", q == null || q.Offset <= 0 ? 0 : q.Offset);
                 cmd.CommandText = sb.ToString();
                 using (SQLiteDataReader rd = cmd.ExecuteReader())
                 {

@@ -82,6 +82,10 @@ namespace WindowsFormsApplication2.练习成绩
                 DetailJson = 行文本Json(c)
             };
 
+            // P0.5 第 5 步：AccessPolicy 对成绩 Create 恒放行（跟打主流程不能被权限阻断）。
+            // 这里刻意不插 Check：恒 Allow 只是形式主义，还会给调用方的 try/catch
+            // 静默隔离路径多添一个异常面。「成绩 U 禁止」由 IPracticeStore 没有
+            // Update 方法、SqlitePracticeStore 的 UPDATE 只改 delete_state 天然保证。
             Store.Append(r);
         }
 

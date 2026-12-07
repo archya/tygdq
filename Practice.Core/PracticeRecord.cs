@@ -66,5 +66,14 @@ namespace TypingPractice.Core
         public string FromStatDate { get; set; }
         public string ToStatDate { get; set; }
         public int Limit { get; set; }
+
+        /// <summary>P0.5 第 5 步：分页偏移。纯整数，接口签名不泄露任何平台类型。</summary>
+        public int Offset { get; set; }
+
+        /// <summary>
+        /// 默认 false：只看 delete_state &lt; 2；
+        /// true 时连已逻辑删除（state=2）的行一起返回，供 P1 回收站 / 审计用。
+        /// </summary>
+        public bool IncludeDeleted { get; set; }
     }
 }

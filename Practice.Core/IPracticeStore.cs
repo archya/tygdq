@@ -10,7 +10,11 @@ namespace TypingPractice.Core
     {
         void Append(PracticeRecord record);
 
-        /// <summary>只返回未逻辑删除的记录（delete_state &lt; 2）。</summary>
+        /// <summary>
+        /// 默认只返回未逻辑删除的记录（delete_state &lt; 2）。
+        /// P0.5 第 5 步：PracticeQuery 带 Offset 分页与 IncludeDeleted；
+        /// account_id 过滤由平台层按 AccessPolicy.ScopeOf 生成，UI 不自己拼。
+        /// </summary>
         IReadOnlyList<PracticeRecord> Query(PracticeQuery query);
 
         // 删除确认的状态迁移：0 → 1（发起，等待 UI 二次确认）→ 2（确认删除）；
