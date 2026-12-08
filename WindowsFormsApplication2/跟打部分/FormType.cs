@@ -4051,6 +4051,10 @@ namespace WindowsFormsApplication2
 
 
         #region 即时图表 1000ms
+        // 速度曲线的采样点上限：超出后丢弃最老的点，避免 chartSpeed.Update() 每帧重绘的点数
+        // 随跟打时长无限增长（1500 字约数百点，重绘成本随点数线性上升）。30 点/秒以下均不受影响。
+        private const int 曲线点数上限 = 300;
+
         private void timer3_Tick(object sender, EventArgs e)
         {
             曲线采样();
@@ -4063,10 +4067,19 @@ namespace WindowsFormsApplication2
         private void 曲线采样()
         {
             上次曲线采样 = DateTime.Now;
+            // 曲线界面折叠（isShowSpline=true，checkBox22「不显示曲线界面」）时完全跳过采样重绘：
+            // 无可见区域仍每秒 AddY + chartSpeed.Update() 是纯浪费，也是关掉曲线后仍卡的原因。
+            // 早退放在时间戳更新之后，避免按键链在折叠期间反复进入本函数。
+            if (Glob.isShowSpline) return;
             if (this.textBoxEx1.TextLength < 10) return;
             try
             {
                 this.SeriesSpeed.Points.AddY(Glob.chartSpeedTo);
+                // 滑动窗口：点数超上限则丢最老的点，把每帧重绘量钉在 300 点以内。
+                if (this.SeriesSpeed.Points.Count > 曲线点数上限)
+                {
+                    this.SeriesSpeed.Points.RemoveAt(0);
+                }
                 if (Glob.chartSpeedTo > 0)
                 {
                     if (Glob.chartSpeedTo < Glob.MinSplite)
