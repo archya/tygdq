@@ -129,6 +129,26 @@ v0.94.18
 
 **审计**：无新增事件类型 —— 查看、翻页、筛选都是纯读动作，不写 `audit_log`；`audit_log` 仍保持 append-only，只由既有账号 / 成绩 / 导出 / 角色操作写入。
 
+### 长文性能 · 第 1 步：按键链文本快照（A + B，零行为变化）
+
+**现象与归因**：打 1000 字以上长文时「越打越卡」。`TextChanged` 是在 EDIT 处理完 `WM_CHAR` **之后、仍在同一条同步消息栈**里触发的，处理器跑完消息循环才能取下一个按键或 `WM_PAINT`，所以此处每一毫秒都直接变成上屏延迟。原文每键要多次跨 Win32 / RichEdit 边界索取整篇文本、把 `textBoxEx1` 全文从头 `CompareOrdinal` 到尾、并做一次「折行到全文末尾」的布局查询；开销随**已输入字数 n** 线性增长，叠加全文上千个字符格式段后常数还在变大，这就是「越打越卡」而非「一上来就卡」的原因。两个长度变量要分开看：文章长度 N 解释「长文才卡」，已输入字数 n 解释「越打越卡」。
+
+**本轮范围**：只做缓存化与死代码删除，**不改按键路径、不改判定逻辑、不碰 Chart、不碰任何开关，Core / db / Designer 零改动**。7 处等价替换（全在 `跟打部分/FormType.cs`）：
+
+1. 新增 3 个按键链快照字段：`_按键链有效` / `_按键链原文`（`textBoxEx1.Text`，CRLF 空间）/ `_按键链镜像`（仅 `AppendText` 成功后等于控件文本，LF 空间）。
+2. `输入光标转比对索引()` 在链内复用 `_按键链原文`，省掉每键 1~2 次全文 getter；链外（载文 / 定时器）仍读控件真实值。
+3. `richTextBox2_TextChanged` 的 `TextType` 在链内复用 `_按键链镜像`，并校验 `_按键链镜像.Length == richTextBox2.TextLength` —— 万一 `EM_REPLACESEL` 被拒却仍触发事件，自动回退控件取值，快照永不与控件脱节；全量赋值、载文、重打、独立事件同样读控件真实值。
+4. 删除 `int getExend = richTextBox1.GetLineFromCharIndex(TextLen - 1)` —— **定义后从未被使用**，却是长文里每键最贵的一次「折行到全文末尾」布局查询。
+5. 错误比对处的两处 `Substring` 改用本函数开头已取的 `TextType` / `TextAlticle`（已核对 `richTextBox2_TextChanged` 段内 **0 处文本赋值**，不会读到过期快照）。
+6. 打词统计处的 `richTextBox1.Text.Substring(HisSave[0], iP)` 同样改用 `TextAlticle`。
+7. `textBoxEx1_TextChanged` 在写 `richTextBox2` 前建立快照，`try/finally` 保存并恢复旧值（兼容重入），**保证快照绝不泄漏到链外事件**；`AppendText` 失败兜底与全量赋值分支把 `_按键链镜像` 置回 `null`，自动回退控件取值。
+
+**为什么撤回「文末像素高度缓存」**：`GetPositionFromCharIndex(TextLen)` 位于「行号变化才 `BeginInvoke`」的异步委托里，是**每换行一次**而非每键；缓存它收益小，却必须覆盖窗口宽度变化、同长度换文等失效条件才敢保证零行为变化。按小步原则本轮不动，留待实测后单独评估。
+
+**验证**：静态自检核对 7 处替换、`try/finally` 与失效路径、BOM / CRLF、既有文件零删改；离线等价性演练用「原实现 vs 快照实现」对随机操作序列（单字追加 / 粘贴 / 退格 / 中间插入 / 回车 / 连续回车 / 清空 / 重打 / AppendText 失败兜底）逐步比对镜像文本、下游 `TextType` 与光标索引换算结果。
+
+**明确未做（第 2 步及以后）**：`textBoxEx1_TextChanged` 判断「是否纯末尾追加」的 `string.CompareOrdinal(now, 0, old, 0, old.Length)` 仍是 **O(n) 全文比较**，且 `textBoxEx1.Text` / `richTextBox2.Text` 每键各取一次全文（可改长度差 + 尾部校验 / 缓存索引）；`GetLineFromCharIndex(TextLenNow)` 仍是每键一次随 n 增长的布局查询；`Initialize(2)` 之后每字新增 `SelectionBackColor` 段导致的格式段膨胀（B 类常数放大）；`chartSpeed.Update()` 同步强制重绘每秒一次的顿挫（主因 C）；`TextBoxEx` 撤销栈每键存一份整篇文本副本；编码提示 / 分词下划线两个开关相关开销。本轮只消除**下游重复**的全文 getter 与一次到文末的死查询，属零行为变化的第一小步，长文手感改善幅度需实测确认。
+
 ## 编译
 
 - 目标框架 .NET Framework 4.6.1，需要 VS2022 BuildTools（或 VS18 Community）的 MSBuild。

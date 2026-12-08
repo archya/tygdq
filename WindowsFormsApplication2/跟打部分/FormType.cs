@@ -1275,6 +1275,15 @@ namespace WindowsFormsApplication2
         // 即时曲线采样时间戳：WM_TIMER/WM_PAINT 属低优先级消息，移除 Application.DoEvents 后
         // 连打时会被输入消息推迟，改由按键按 1 秒间隔驱动采样。
         private DateTime 上次曲线采样 = DateTime.MinValue;
+
+        // ── 长文性能：一次按键的 TextChanged 同步栈内复用文本快照 ──────────────
+        // textBoxEx1_TextChanged 写 richTextBox2 会同步嵌套触发 richTextBox2_TextChanged，
+        // 两者看到的是同一份输入文本。把已经取过的全文沿栈传下去，避免每键再向
+        // Win32/RichEdit 边界重复索取整篇文本。快照只在栈内有效（try/finally 恢复），
+        // 外部（载文 / 重打 / 定时器）直接触发的事件自动回退控件取值，语义不变。
+        private bool _按键链有效 = false;
+        private string _按键链原文 = null;   // textBoxEx1.Text（CRLF 空间）
+        private string _按键链镜像 = null;   // 仅 AppendText 成功后等于控件文本（LF 空间）
         // 默写模式（Alt+B）：对照区背景在「黑色」与「最近一次非黑背景色」之间来回切换。
         // 判定一律看 richTextBox1.BackColor 的当前实际值，不再用布尔开关：设置窗口会直接
         // 改写控件底色（Setup.cs 第 310 行），布尔状态会与屏幕显示脱节。黑色绝不写进记忆，
@@ -1300,7 +1309,8 @@ namespace WindowsFormsApplication2
         // 直接拿来判断"是否追加"会让着色区间整体偏移，甚至循环一次都不执行（对照区不再标错）。
         private int 输入光标转比对索引(int selectionStart)
         {
-            string s = textBoxEx1.Text;
+            // 按键链内直接复用本次已取过的全文；载文/定时器等独立事件仍读控件真实值。
+            string s = (_按键链有效 && _按键链原文 != null) ? _按键链原文 : textBoxEx1.Text;
             if (s.IndexOf('\r') < 0) return selectionStart; // 没换行时保持原样，零开销
             if (selectionStart > s.Length) selectionStart = s.Length;
             int cr = 0;
@@ -1377,7 +1387,12 @@ namespace WindowsFormsApplication2
                 //获取文章
                 string TextAlticle = richTextBox1.Text;
                 //MessageBox.Show(Glob.Text);
-                string TextType = richTextBox2.Text;
+                // 按键链内 AppendText 成功时控件文本必然等于已算好的 LF 全文，直接复用；
+                // 再加一道长度校验：万一 EM_REPLACESEL 被拒却仍触发了事件，自动回退控件取值，
+                // 保证快照永不与控件脱节。其余路径（全量赋值、载文、重打、独立事件）同样读控件。
+                string TextType = (_按键链有效 && _按键链镜像 != null
+                    && _按键链镜像.Length == richTextBox2.TextLength)
+                    ? _按键链镜像 : richTextBox2.Text;
                 int TextLenNow = TextType.Length;
                 if (TextLenNow <= TextLen)
                 {
@@ -1390,8 +1405,9 @@ namespace WindowsFormsApplication2
                 //再比较 当时的字符数量-1 就是原数组的序列
                 if (TextLenNow >= 0 & TextLenNow <= TextLen)
                 {
+                    // 原第二行 GetLineFromCharIndex(TextLen - 1) 的结果从未被使用，却是
+                    // 长文时最贵的一次「折行到全文末尾」布局查询，删除后行为不变。
                     int getstart = richTextBox1.GetLineFromCharIndex(TextLenNow);
-                    int getExend = richTextBox1.GetLineFromCharIndex(TextLen - 1);//获取最后一行的行号 也就是 总行号
                     HisLine[1] = getstart;
                     if (HisLine[1] != HisLine[0])
                     {
@@ -1482,8 +1498,8 @@ namespace WindowsFormsApplication2
                             try
                             {
                                 if (last >= richTextBox1.TextLength) { last = richTextBox1.TextLength - 1; }
-                                string lastinput = richTextBox2.Text.Substring(last, iPP);
-                                if (richTextBox1.Text.Substring(last, iPP) == lastinput) //所有的字非错的情况下
+                                string lastinput = TextType.Substring(last, iPP);
+                                if (TextAlticle.Substring(last, iPP) == lastinput) //所有的字非错的情况下
                                 {
                                     RecTextTypeCount(iPP);
                                 }
@@ -1539,7 +1555,7 @@ namespace WindowsFormsApplication2
                                 //MessageBox.Show(g.ToString());
                                 if (iP == 2)
                                 {
-                                    string nowinput = richTextBox1.Text.Substring(HisSave[0], iP);
+                                    string nowinput = TextAlticle.Substring(HisSave[0], iP);
                                     if (nowinput == "……" || nowinput == "——")
                                     {
                                         g++;
@@ -2885,37 +2901,58 @@ namespace WindowsFormsApplication2
             string raw = textBoxEx1.Text;
             string now = raw.Replace("\r\n", "\n");
             string old = richTextBox2.Text;
-            if (now.Length > old.Length && string.CompareOrdinal(now, 0, old, 0, old.Length) == 0)
+            // 本次按键内写 richTextBox2 会同步嵌套触发 richTextBox2_TextChanged，把已取到的
+            // 全文沿栈传下去，避免下游再向控件重复索取整篇文本。保存并恢复旧值以兼容重入；
+            // finally 保证快照绝不泄漏到载文 / 重打 / 定时器等独立事件。
+            bool 旧链有效 = _按键链有效;
+            string 旧链原文 = _按键链原文;
+            string 旧链镜像 = _按键链镜像;
+            _按键链原文 = raw;
+            _按键链镜像 = null;
+            _按键链有效 = true;
+            try
             {
-                string delta = now.Substring(old.Length);
-                if (delta.IndexOf('\r') < 0 && delta.IndexOf('\n') < 0)
+                if (now.Length > old.Length && string.CompareOrdinal(now, 0, old, 0, old.Length) == 0)
                 {
-                    int before = richTextBox2.TextLength;
-                    richTextBox2.AppendText(delta);
-                    if (richTextBox2.TextLength == before + delta.Length)
+                    string delta = now.Substring(old.Length);
+                    if (delta.IndexOf('\r') < 0 && delta.IndexOf('\n') < 0)
                     {
-                        // Text setter 后选区在开头；AppendText 会把它移到末尾，复位保持界面一致
-                        richTextBox2.SelectionStart = 0;
-                        richTextBox2.SelectionLength = 0;
+                        int before = richTextBox2.TextLength;
+                        // 仅此分支可复用：AppendText 成功后控件文本必然等于 now（LF 空间）。
+                        _按键链镜像 = now;
+                        richTextBox2.AppendText(delta);
+                        if (richTextBox2.TextLength == before + delta.Length)
+                        {
+                            // Text setter 后选区在开头；AppendText 会把它移到末尾，复位保持界面一致
+                            richTextBox2.SelectionStart = 0;
+                            richTextBox2.SelectionLength = 0;
+                        }
+                        else
+                        {
+                            _按键链镜像 = null; // 兜底改走全量赋值，不再复用快照
+                            richTextBox2.Text = raw; //兜底：只读控件未接受 EM_REPLACESEL
+                        }
                     }
                     else
                     {
-                        richTextBox2.Text = raw; //兜底：只读控件未接受 EM_REPLACESEL
+                        richTextBox2.Text = raw; //换行交给 Text setter 统一规范化
                     }
                 }
                 else
                 {
-                    richTextBox2.Text = raw; //换行交给 Text setter 统一规范化
+                    richTextBox2.Text = raw;
+                }
+                Glob.TypeTextCount = textBoxEx1.TextLength;
+                if (this.picBmTips.Checked && Glob.BmTips.Count > 0)
+                {
+                    查询当前编码ToolStripMenuItem2_Click(sender, null);
                 }
             }
-            else
+            finally
             {
-                richTextBox2.Text = raw;
-            }
-            Glob.TypeTextCount = textBoxEx1.TextLength;
-            if (this.picBmTips.Checked && Glob.BmTips.Count > 0)
-            {
-                查询当前编码ToolStripMenuItem2_Click(sender, null);
+                _按键链有效 = 旧链有效;
+                _按键链原文 = 旧链原文;
+                _按键链镜像 = 旧链镜像;
             }
         }
         #endregion
