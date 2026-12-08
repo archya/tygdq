@@ -149,6 +149,28 @@ v0.94.18
 
 **明确未做（第 2 步及以后）**：`textBoxEx1_TextChanged` 判断「是否纯末尾追加」的 `string.CompareOrdinal(now, 0, old, 0, old.Length)` 仍是 **O(n) 全文比较**，且 `textBoxEx1.Text` / `richTextBox2.Text` 每键各取一次全文（可改长度差 + 尾部校验 / 缓存索引）；`GetLineFromCharIndex(TextLenNow)` 仍是每键一次随 n 增长的布局查询；`Initialize(2)` 之后每字新增 `SelectionBackColor` 段导致的格式段膨胀（B 类常数放大）；`chartSpeed.Update()` 同步强制重绘每秒一次的顿挫（主因 C）；`TextBoxEx` 撤销栈每键存一份整篇文本副本；编码提示 / 分词下划线两个开关相关开销。本轮只消除**下游重复**的全文 getter 与一次到文末的死查询，属零行为变化的第一小步，长文手感改善幅度需实测确认。
 
+### 长文性能 · 第 2 步：对照区全文快照（零行为变化）
+
+**为什么单独做这一处**：`richTextBox2_TextChanged` 里的 `TextAlticle = richTextBox1.Text` 是每键最贵的一次全文取值——对照区 `richTextBox1` 恰是格式段最密集的控件（`Initialize(2)` 给全文设底色后，每键 `_着色.结束()` 往里加字符格式 run，千字段就有上千 run），RichEdit 取全文要按当前布局遍历这些 run 重建字符串，所以不只是 O(n)，常数还随打过的字数变大。用户验收第 1 步后「明显缓解」但仍「前 300 字顺、后面逐渐粘」，形状正对应这一项。
+
+**复用已有快照，不新增缓存字段**：`Glob.TypeText` 的唯一写入点是 `GetInfo()`（`FormType.cs` 的 `Glob.TypeText = richTextBox1.Text`），而 `GetInfo()` 的全部调用点都在换文 / 重打 / 标点替换 / 打开文段 / 测速点「重打当前」等路径上，**按键链内没有任何 `GetInfo()` 调用**；按键链只改字符格式、不改文本。因此它就是天然的对照区全文快照——不用新增字段，也不用给 13 处 `richTextBox1.Text = ...` 写点逐一加失效逻辑（`SpeedCheckPoint` 写回主窗体后也紧跟 `frm.GetInfo()`）。
+
+**改动**：仅 `richTextBox2_TextChanged` 一处，`TextAlticle` 改为读 `Glob.TypeText`，并带 `null` 与 `Glob.TypeText.Length == richTextBox1.TextLength` 双校验；任一不符即回退控件真实取值，任何未预见的换文路径都不会用到过期文本。Core / db / 按键路径 / 着色 / Chart / 开关零改动。
+
+**验证**：静态自检证明 `Glob.TypeText` 唯一写入在 `GetInfo`、按键链内无 `GetInfo` 调用、13 处文本写点均被覆盖、替换仅一处且 BOM / CRLF 保持；离线演练对随机换文 / 着色 / 回改序列比对快照与控件文本逐字一致（含长度不符回退分支）。
+
+**收益边界**：每键跨边界全文取值由 3 次降为 2 次（`textBoxEx1.Text` 输入源、`richTextBox2.Text` 镜像仍各一次）。第 1 步列的「明确未做」其余各项（纯内存 `CompareOrdinal`、每键到当前位置的布局查询、格式段膨胀、Chart 强绘、撤销栈整篇副本）本轮均未动，仍需单独拍板。
+
+### 长文换行 + 编码提示：索引空间错配崩溃修复（非性能改动）
+
+**现象**：开启编码提示（`[程序控制] 编码=True`）后打含换行的长文，约 2000 字时 `查询当前编码ToolStripMenuItem2_Click` 抛 `IndexOutOfRangeException`，点「继续」后每键都弹。
+
+**根因（2018 年原始代码即有，非性能第 1/2 步引入）**：`Glob.TypeTextCount = textBoxEx1.TextLength` 是 CRLF 空间（换行占 2 字符），而唯一消费者 `查询当前编码` 用它索引 `Glob.TypeText`（来自 `richTextBox1.Text`，LF 空间，换行占 1 字符）。文章含换行时前者持续大于后者，越过文末即越界。演练 2000 字 / 29 换行在第 1972 字首次越界，与报告吻合。两个必要条件——编码提示开启 + 文章含换行——解释了为何此前超 2000 字未触发。
+
+**改动（两处）**：`TypeTextCount` 改写 `输入长度转比对长度()`（复用第 1 步的 CRLF→LF 映射，与 `Glob.TypeText` / `Glob.TextLen` 同空间）；`查询当前编码` 加 null / 空串 / 负索引 / 超长兜底（菜单可被用户直接点击）。无换行时新旧计数逐字相等，正常路径零行为变化。
+
+**验证**：静态 9 项（相对备份恰好 2 个 hunk、BOM/CRLF、写入点唯一、兜底齐全）+ 演练 23 条断言 0 FAIL；编译 0 错误（仅原有 5 类警告）；部署 4 项逐字节一致；只读库 diff 434 行 0 差异。
+
 ## 编译
 
 - 目标框架 .NET Framework 4.6.1，需要 VS2022 BuildTools（或 VS18 Community）的 MSBuild。

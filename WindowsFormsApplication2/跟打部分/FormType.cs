@@ -1384,8 +1384,12 @@ namespace WindowsFormsApplication2
             int TextLen = Glob.TextLen;
             if (TextLen > 1) //第一个字不算。如果文章超过2个字符才启用
             {
-                //获取文章
-                string TextAlticle = richTextBox1.Text;
+                //获取文章：GetInfo() 在每次换文 / 重打 / 标点替换后都会刷新 Glob.TypeText
+                //（唯一写入点），按键链内只改字符格式不改文本，故它是天然快照；每键省一次
+                //「从有上千个格式段的 RichEdit 取整篇」的 O(n) 调用。null / 长度不符时回退控件。
+                string TextAlticle = (Glob.TypeText != null
+                    && Glob.TypeText.Length == richTextBox1.TextLength)
+                    ? Glob.TypeText : richTextBox1.Text;
                 //MessageBox.Show(Glob.Text);
                 // 按键链内 AppendText 成功时控件文本必然等于已算好的 LF 全文，直接复用；
                 // 再加一道长度校验：万一 EM_REPLACESEL 被拒却仍触发了事件，自动回退控件取值，
@@ -2942,7 +2946,9 @@ namespace WindowsFormsApplication2
                 {
                     richTextBox2.Text = raw;
                 }
-                Glob.TypeTextCount = textBoxEx1.TextLength;
+                // TypeTextCount 是 Glob.TypeText（LF 空间）的下标，而 textBoxEx1.TextLength
+                // 含 \r\n 双字符；含换行的文章到后段会越界，编码提示每键抛 IndexOutOfRange。
+                Glob.TypeTextCount = 输入长度转比对长度();
                 if (this.picBmTips.Checked && Glob.BmTips.Count > 0)
                 {
                     查询当前编码ToolStripMenuItem2_Click(sender, null);
@@ -4693,8 +4699,12 @@ namespace WindowsFormsApplication2
         {
             CheckBmFile();
             var bianMa = new BianMaCheck(BimaCheck);
-            var s =
-                Glob.TypeText[Glob.TypeTextCount == Glob.TextLen ? Glob.TypeTextCount - 1 : Glob.TypeTextCount].ToString();
+            // 菜单也可由用户直接点击；空文时 TextLen=0 会算出 -1，故仍需兜底。
+            if (Glob.TypeText == null || Glob.TypeText.Length == 0) return;
+            int idx = Glob.TypeTextCount == Glob.TextLen ? Glob.TypeTextCount - 1 : Glob.TypeTextCount;
+            if (idx < 0) idx = 0;
+            else if (idx >= Glob.TypeText.Length) idx = Glob.TypeText.Length - 1;
+            var s = Glob.TypeText[idx].ToString();
             bianMa.BeginInvoke(s, 0, null, null);
         }
         /// <summary>
