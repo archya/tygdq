@@ -1284,6 +1284,10 @@ namespace WindowsFormsApplication2
         private bool _按键链有效 = false;
         private string _按键链原文 = null;   // textBoxEx1.Text（CRLF 空间）
         private string _按键链镜像 = null;   // 仅 AppendText 成功后等于控件文本（LF 空间）
+        // 镜像框 richTextBox2 的跨按键全文快照（LF 空间）。写点只有 4 处且全在
+        // textBoxEx1_TextChanged 内，故可持久复用；每键用 TextLength 做廉价校验，
+        // 万一外部改动仍回退控件取值，不会用到过期全文。
+        private string _镜像全文缓存 = null;
         // 默写模式（Alt+B）：对照区背景在「黑色」与「最近一次非黑背景色」之间来回切换。
         // 判定一律看 richTextBox1.BackColor 的当前实际值，不再用布尔开关：设置窗口会直接
         // 改写控件底色（Setup.cs 第 310 行），布尔状态会与屏幕显示脱节。黑色绝不写进记忆，
@@ -2904,7 +2908,10 @@ namespace WindowsFormsApplication2
             // 插入/退格/粘贴/回车/重打一律回退原来的全文赋值，行为逐字不变。
             string raw = textBoxEx1.Text;
             string now = raw.Replace("\r\n", "\n");
-            string old = richTextBox2.Text;
+            // 镜像框没有字符级格式，取全文比对照区便宜，但每键一次跨 Win32 边界仍可省。
+            // 写点全在本函数内，缓存与控件同步；长度校验兜底外部改动。
+            string old = (_镜像全文缓存 != null && _镜像全文缓存.Length == richTextBox2.TextLength)
+                ? _镜像全文缓存 : richTextBox2.Text;
             // 本次按键内写 richTextBox2 会同步嵌套触发 richTextBox2_TextChanged，把已取到的
             // 全文沿栈传下去，避免下游再向控件重复索取整篇文本。保存并恢复旧值以兼容重入；
             // finally 保证快照绝不泄漏到载文 / 重打 / 定时器等独立事件。
@@ -2948,6 +2955,9 @@ namespace WindowsFormsApplication2
                 }
                 // TypeTextCount 是 Glob.TypeText（LF 空间）的下标，而 textBoxEx1.TextLength
                 // 含 \r\n 双字符；含换行的文章到后段会越界，编码提示每键抛 IndexOutOfRange。
+                // 4 处写点（AppendText / 3 处 Text setter）之后控件文本必为 now（LF 空间）；
+                // 带长度校验，任一不符则留 null，下次回退控件取值。
+                _镜像全文缓存 = (richTextBox2.TextLength == now.Length) ? now : null;
                 Glob.TypeTextCount = 输入长度转比对长度();
                 if (this.picBmTips.Checked && Glob.BmTips.Count > 0)
                 {
